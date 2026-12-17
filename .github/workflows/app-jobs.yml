@@ -3,7 +3,7 @@
 # Setup (repo Settings > Secrets and variables > Actions):
 #   variable SUPABASE_URL               https://<project-ref>.supabase.co
 #   secret   SUPABASE_SERVICE_ROLE_KEY  service_role key (bypasses row level security; never put it in web/)
-# The job is skipped until SUPABASE_URL is set.
+# SUPABASE_URL defaults to the app's Supabase project if the variable is not set.
 name: App jobs
 
 on:
@@ -24,7 +24,6 @@ concurrency:
 
 jobs:
   run:
-    if: vars.SUPABASE_URL != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -37,7 +36,7 @@ jobs:
       - run: pip install -r engine/requirements.txt
       - name: Run jobs
         env:
-          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_URL: ${{ vars.SUPABASE_URL || 'https://dygaeavsbzobeafefpyf.supabase.co' }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           MARKET_DATA_CACHE_DIR: "0"
           MODE: ${{ github.event_name == 'schedule' && (github.event.schedule == '30 5 * * *' && 'daily' || 'process') || inputs.mode || 'process' }}
