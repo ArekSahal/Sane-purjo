@@ -12,4 +12,3 @@ venv/
 # OS
 .DS_Store
 .cache/
-web/config.js
