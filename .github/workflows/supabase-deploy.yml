@@ -1,0 +1,46 @@
+# Sets up Supabase from this repo: database tables, Edge Functions and their secrets.
+# Run it by hand (Actions > Deploy Supabase > Run workflow) after setup and after
+# changes under supabase/.
+#
+# Setup (repo Settings > Secrets and variables > Actions):
+#   variable SUPABASE_PROJECT_REF   the id in your project URL (https://<ref>.supabase.co)
+#   secret   SUPABASE_ACCESS_TOKEN  https://supabase.com/dashboard/account/tokens
+#   secret   SUPABASE_DB_PASSWORD   the database password of the project
+#   secret   ANTHROPIC_API_KEY      https://console.anthropic.com/settings/keys
+#   secret   GITHUB_DISPATCH_TOKEN  optional: fine-grained token with "Actions: read and write" on this repo,
+#                                   so new strategies are backtested within minutes
+#   variable ALLOWED_EMAILS         optional: comma-separated emails allowed to use Claude
+name: Deploy Supabase
+
+on:
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Link project
+        run: supabase link --project-ref "$PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+      - name: Create or update tables
+        run: supabase db push --password "$SUPABASE_DB_PASSWORD"
+      - name: Set Edge Function secrets
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_DISPATCH_TOKEN: ${{ secrets.GITHUB_DISPATCH_TOKEN }}
+          ALLOWED_EMAILS: ${{ vars.ALLOWED_EMAILS }}
+        run: |
+          test -n "$ANTHROPIC_API_KEY" || { echo "Set the ANTHROPIC_API_KEY secret"; exit 1; }
+          args=("ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY" "GITHUB_REPO=${{ github.repository }}" "GITHUB_REF=${{ github.event.repository.default_branch }}")
+          [ -n "$GITHUB_DISPATCH_TOKEN" ] && args+=("GITHUB_DISPATCH_TOKEN=$GITHUB_DISPATCH_TOKEN")
+          [ -n "$ALLOWED_EMAILS" ] && args+=("ALLOWED_EMAILS=$ALLOWED_EMAILS")
+          supabase secrets set --project-ref "$PROJECT_REF" "${args[@]}"
+      - name: Deploy Edge Functions
+        run: supabase functions deploy generate-strategy request-update --project-ref "$PROJECT_REF"

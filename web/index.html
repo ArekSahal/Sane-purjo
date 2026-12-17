@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Mad Purjo</title>
+  <meta name="description" content="Build, backtest and paper trade investment strategies.">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Mad Purjo">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">Mad Purjo</a>
+    <span id="topbar-extra"></span>
+  </header>
+  <main id="app" aria-live="polite"><div class="center muted">Loading…</div></main>
+  <nav class="tabbar" id="tabbar" hidden>
+    <a href="#/" data-tab="strategies"><span class="ico">◧</span>Strategies</a>
+    <a href="#/today" data-tab="today"><span class="ico">☀</span>Today</a>
+    <a href="#/paper" data-tab="paper"><span class="ico">◐</span>Paper</a>
+    <a href="#/account" data-tab="account"><span class="ico">☺</span>Account</a>
+  </nav>
+  <div id="toast" role="status" hidden></div>
+  <script src="config.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

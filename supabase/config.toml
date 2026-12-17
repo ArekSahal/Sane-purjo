@@ -1,0 +1,10 @@
+# Minimal Supabase CLI config for this repo (migrations + Edge Functions).
+project_id = "mad-purjo"
+
+# The functions check the user's token themselves (see _shared/http.ts), so
+# the gateway check is off. That also works with Supabase's newer JWT signing keys.
+[functions.generate-strategy]
+verify_jwt = false
+
+[functions.request-update]
+verify_jwt = false

@@ -1,0 +1,44 @@
+# Backtests strategies, writes daily recommendations and moves paper portfolios.
+#
+# Setup (repo Settings > Secrets and variables > Actions):
+#   variable SUPABASE_URL               https://<project-ref>.supabase.co
+#   secret   SUPABASE_SERVICE_ROLE_KEY  service_role key (bypasses row level security; never put it in web/)
+# The job is skipped until SUPABASE_URL is set.
+name: App jobs
+
+on:
+  schedule:
+    - cron: "30 5 * * *"     # daily run: 06:30 Stockholm (winter), after the US close and the crypto daily close
+    - cron: "15 */6 * * *"   # catch-up for new strategies/portfolios if instant runs aren't set up
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "daily = everything, process = only new strategies and portfolios"
+        type: choice
+        options: [process, daily]
+        default: process
+
+concurrency:
+  group: app-jobs
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: vars.SUPABASE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: engine/requirements.txt
+      - run: pip install -r engine/requirements.txt
+      - name: Run jobs
+        env:
+          SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          MARKET_DATA_CACHE_DIR: "0"
+          MODE: ${{ github.event_name == 'schedule' && (github.event.schedule == '30 5 * * *' && 'daily' || 'process') || inputs.mode || 'process' }}
+        run: python -m engine.jobs "$MODE"

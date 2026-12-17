@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Trading Model Dashboard</title>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .card {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+            margin-bottom: 20px;
+        }
+        select {
+            padding: 8px;
+            margin-bottom: 20px;
+            width: 300px;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-top: 10px;
+        }
+        th, td {
+            padding: 12px;
+            text-align: left;
+            border-bottom: 1px solid #ddd;
+        }
+        th {
+            background-color: #f8f9fa;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        .error {
+            color: red;
+            padding: 10px;
+            margin: 10px 0;
+            background-color: #fee;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="card">
+            <h1>Trading Model Dashboard</h1>
+            <div id="connectionStatus"></div>
+            <select id="modelSelect" onchange="loadModelData()">
+                <option value="">Select a model...</option>
+            </select>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <h2>Performance Chart</h2>
+                <div id="performanceChart"></div>
+            </div>
+
+            <div class="card">
+                <h2>Current Holdings</h2>
+                <div id="holdings"></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Recent Transactions</h2>
+            <div id="transactions"></div>
+        </div>
+
+        <div class="card">
+            <h2>Summary Statistics</h2>
+            <div id="summary"></div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE_URL = 'http://localhost:8000/api';
+
+        // Test connection on page load
+        async function testConnection() {
+            try {
+                const response = await fetch(`${API_BASE_URL}/models`);
+                if (response.ok) {
+                    document.getElementById('connectionStatus').innerHTML = 
+                        '<p style="color: green">✓ Connected to server</p>';
+                    return true;
+                } else {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+            } catch (error) {
+                document.getElementById('connectionStatus').innerHTML = 
+                    `<p class="error">✗ Connection failed: ${error.message}</p>`;
+                return false;
+            }
+        }
+
+        // Load models when page loads
+        window.onload = async function() {
+            if (await testConnection()) {
+                try {
+                    const response = await fetch(`${API_BASE_URL}/models`);
+                    const models = await response.json();
+                    const select = document.getElementById('modelSelect');
+                    
+                    models.forEach(model => {
+                        const option = document.createElement('option');
+                        option.value = model.model_hash;
+                        option.textContent = `${model.model_name} (${model.model_hash})`;
+                        select.appendChild(option);
+                    });
+                } catch (error) {
+                    console.error('Error loading models:', error);
+                    document.getElementById('modelSelect').innerHTML += 
+                        `<option disabled>Error loading models: ${error.message}</option>`;
+                }
+            }
+        };
+
+        async function loadModelData() {
+            console.log("loadModelData() called!");
+            const modelHash = document.getElementById('modelSelect').value;
+            if (!modelHash) return;
+
+            try {
+                // Load performance data
+                const perfResponse = await fetch(`${API_BASE_URL}/models/${modelHash}/performance`);
+                const perfData = await perfResponse.json();
+                
+                if (perfData.daily_values && perfData.daily_values.length > 0) {
+
+                    const dailyTotals = {};
+                    perfData.daily_values.forEach(d => {
+                        const date = d.date;
+                        dailyTotals[date] = (dailyTotals[date] || 0) + d.value;
+                    });
+                    console.log("Performance data:", perfData);
+                    
+                    const aggregatedData = Object.keys(dailyTotals).map(date => ({
+                        date: date,
+                        value: dailyTotals[date]
+                    })).sort((a, b) => new Date(a.date) - new Date(b.date));
+                    console.log("agg data:", aggregatedData);
+                    const dates = aggregatedData.map(d => d.date);
+                    const values = aggregatedData.map(d => d.value);
+                    //const dates2 = aggregatedData.map(d => d.date);
+                    //const values2 = aggregatedData.map(d => d.value);
+                    // Calculate latest value and change
+                    const latestValue = values[values.length - 1];
+                    const previousValue = values[values.length - 2] || values[values2.length - 1];
+                    const changePercent = ((latestValue - previousValue) / previousValue * 100).toFixed(2);
+                    const changeColor = changePercent >= 0 ? 'green' : 'red';
+                    
+                    // Add value display above chart
+                    document.getElementById('performanceChart').innerHTML = `
+                        <div style="margin-bottom: 20px; text-align: center;">
+                            <h3 style="margin: 0;">Total Portfolio Value</h3>
+                            <div style="font-size: 24px; margin: 10px 0;">$${latestValue.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2})}</div>
+                            <div style="color: ${changeColor}">
+                                ${changePercent >= 0 ? '▲' : '▼'} ${Math.abs(changePercent)}%
+                            </div>
+                        </div>
+                        <div id="chartContainer"></div>
+                    `;
+                    
+                    Plotly.newPlot('chartContainer', [{
+                        x: dates,
+                        y: values,
+                        type: 'scatter',
+                        mode: 'lines+markers',
+                        name: 'Portfolio Value',
+                        line: {
+                            color: '#6e2ec1',
+                            width: 2
+                        },
+                        marker: {
+                            size: 6
+                        }
+                    }], {
+                        title: 'Portfolio Performance Over Time',
+                        xaxis: { 
+                            title: 'Date',
+                            gridcolor: '#E5E5E5'
+                        },
+                        yaxis: { 
+                            title: 'Value ($)',
+                            gridcolor: '#E5E5E5',
+                            tickformat: '$,.2f'
+                        },
+                        paper_bgcolor: 'white',
+                        plot_bgcolor: 'white',
+                        showgrid: true
+                    });
+                } else {
+                    document.getElementById('performanceChart').innerHTML = 
+                        '<p>No performance data available</p>';
+                }
+
+                // Load holdings
+                const holdingsResponse = await fetch(`${API_BASE_URL}/models/${modelHash}/current_holdings`);
+                const holdingsData = await holdingsResponse.json();
+                
+                if (holdingsData.length > 0) {
+                    document.getElementById('holdings').innerHTML = `
+                        <table>
+                            <tr>
+                                <th>Ticker</th>
+                                <th>Amount</th>
+                                <th>Current Value</th>
+                                <th>Last Updated</th>
+                            </tr>
+                            ${holdingsData.map(([ticker, data]) => `
+                                <tr>
+                                    <td>${ticker}</td>
+                                    <td>${data.amount}</td>
+                                    <td>$${data.current_value.toFixed(2)}</td>
+                                    <td>${new Date(data.last_updated).toLocaleDateString()}</td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                    `;
+                } else {
+                    document.getElementById('holdings').innerHTML = 
+                        '<p>No holdings data available</p>';
+                }
+
+                // Load transactions
+                const txResponse = await fetch(`${API_BASE_URL}/models/${modelHash}/transactions`);
+                const txData = await txResponse.json();
+                
+                if (txData.length > 0) {
+                    document.getElementById('transactions').innerHTML = `
+                        <table>
+                            <tr>
+                                <th>Date</th>
+                                <th>Type</th>
+                                <th>Ticker</th>
+                                <th>Amount</th>
+                                <th>Price</th>
+                                <th>Total</th>
+                            </tr>
+                            ${txData.map(tx => `
+                                <tr>
+                                    <td>${new Date(tx.transaction_date).toLocaleDateString()}</td>
+                                    <td>${tx.transaction_type}</td>
+                                    <td>${tx.ticker}</td>
+                                    <td>${tx.amount}</td>
+                                    <td>$${tx.snapshot_price.toFixed(2)}</td>
+                                    <td>$${tx.total_price.toFixed(2)}</td>
+                                </tr>
+                            `).join('')}
+                        </table>
+                    `;
+                } else {
+                    document.getElementById('transactions').innerHTML = 
+                        '<p>No transaction data available</p>';
+                }
+
+                // Load summary
+                const summaryResponse = await fetch(`${API_BASE_URL}/summary`);
+                const summaryData = await summaryResponse.json();
+                
+                document.getElementById('summary').innerHTML = `
+                    <p><strong>Total Models:</strong> ${summaryData.total_models}</p>
+                    <h3>Latest Portfolio Values:</h3>
+                    <table>
+                        <tr>
+                            <th>Date</th>
+                            <th>Ticker</th>
+                            <th>Amount</th>
+                            <th>Total Value</th>
+                        </tr>
+                        ${summaryData.latest_portfolio_values.map(val => `
+                            <tr>
+                                <td>${new Date(val.portfolio_date).toLocaleDateString()}</td>
+                                <td>${val.ticker}</td>
+                                <td>${val.amount}</td>
+                                <td>$${val.total_price.toFixed(2)}</td>
+                            </tr>
+                        `).join('')}
+                    </table>
+                `;
+
+            } catch (error) {
+                console.error('Error loading model data:', error);
+                const errorMessage = `<p class="error">Error loading data: ${error.message}</p>`;
+                document.getElementById('performanceChart').innerHTML = errorMessage;
+                document.getElementById('holdings').innerHTML = errorMessage;
+                document.getElementById('transactions').innerHTML = errorMessage;
+                document.getElementById('summary').innerHTML = errorMessage;
+            }
+        }
+    </script>
+</body>
+</html> 

@@ -1,0 +1,7 @@
+# Dependencies for the scheduled app jobs (python -m engine.jobs)
+pandas
+numpy
+requests
+yfinance
+supabase
+python-dotenv

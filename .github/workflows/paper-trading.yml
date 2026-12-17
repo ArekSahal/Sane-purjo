@@ -1,0 +1,34 @@
+# Runs the paper trader once a day. It never places real orders.
+# Setup (repo Settings > Secrets and variables > Actions):
+#   secrets: SUPABASE_URL, SUPABASE_KEY
+#   variable: PAPER_MODEL = the d_models.model_name to paper trade
+# The job is skipped until PAPER_MODEL is set.
+name: Paper trading
+
+on:
+  schedule:
+    - cron: "30 22 * * *"  # 22:30 UTC daily, after the US close; crypto trades every day
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print orders without writing to Supabase"
+        type: boolean
+        default: true
+
+jobs:
+  paper-trade:
+    if: vars.PAPER_MODEL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pandas tqdm python-dateutil matplotlib yfinance python-binance supabase python-dotenv
+      - name: Run paper trader
+        working-directory: src
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_KEY: ${{ secrets.SUPABASE_KEY }}
+          PAPER_MODEL: ${{ vars.PAPER_MODEL }}
+        run: python papper_trading.py ${{ inputs.dry_run && '--dry-run' || '' }}

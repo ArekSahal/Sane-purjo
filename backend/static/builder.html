@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Strategy Builder</title>
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --text: #1d2330; --muted: #667085; --line: #e4e7ec;
+    --accent: #2f6fde; --accent-soft: #e8f0fd; --bench: #98a2b3; --good: #12805c; --bad: #c4320a;
+    --warn-bg: #fff6e5; --warn-line: #f5c26b;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a2b3; --line: #2c3340;
+      --accent: #6a9bff; --accent-soft: #22304a; --bench: #7b8494; --good: #4cc38a; --bad: #ff8a65;
+      --warn-bg: #3a2f17; --warn-line: #8a6a2a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); line-height: 1.45; }
+  header { padding: 20px 24px 8px; max-width: 1280px; margin: 0 auto; }
+  header h1 { margin: 0; font-size: 22px; }
+  header p { margin: 4px 0 0; color: var(--muted); }
+  header a { color: var(--accent); }
+  main { display: grid; grid-template-columns: 380px 1fr; gap: 20px; padding: 16px 24px 40px;
+         max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px 32px; } header { padding: 16px 16px 4px; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; }
+  .card + .card { margin-top: 16px; }
+  h2 { font-size: 15px; margin: 0 0 10px; }
+  h2 .step { display: inline-block; width: 22px; height: 22px; border-radius: 50%; background: var(--accent);
+             color: #fff; text-align: center; font-size: 12px; line-height: 22px; margin-right: 6px; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input, select { width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+                  background: var(--card); color: var(--text); font-size: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 999px;
+          padding: 5px 10px; font-size: 13px; cursor: pointer; }
+  .chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .add-row { display: flex; gap: 6px; margin-top: 10px; }
+  .add-row button { flex: 0 0 auto; }
+  button { font: inherit; cursor: pointer; }
+  .btn { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 14px; font-weight: 600; }
+  .btn.secondary { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+  .btn.big { width: 100%; padding: 12px; font-size: 15px; margin-top: 16px; }
+  .btn:disabled { opacity: .55; cursor: wait; }
+  .templates { display: grid; gap: 8px; }
+  .tpl { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; cursor: pointer; text-align: left;
+         background: var(--card); color: var(--text); }
+  .tpl.on { border-color: var(--accent); background: var(--accent-soft); }
+  .tpl strong { display: block; font-size: 14px; }
+  .tpl span { font-size: 12.5px; color: var(--muted); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .weights-grid { display: grid; grid-template-columns: 1fr 90px; gap: 6px 8px; align-items: center; font-size: 14px; }
+  .error { background: #fdecea; color: #8a1c0a; border: 1px solid #f5b5a8; border-radius: 8px; padding: 10px 12px; margin-top: 12px; }
+  .banner { background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; font-size: 14px; }
+  .empty { color: var(--muted); text-align: center; padding: 60px 20px; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+  th:first-child, td:first-child { text-align: left; }
+  thead th { color: var(--muted); font-weight: 600; font-size: 12.5px; }
+  .good { color: var(--good); } .bad { color: var(--bad); }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 16px; }
+  .kpi { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .kpi .k { font-size: 12px; color: var(--muted); }
+  .kpi .v { font-size: 22px; font-weight: 650; }
+  .kpi .b { font-size: 12px; color: var(--muted); }
+  #chart { width: 100%; height: 360px; }
+  details summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+  .scroll { max-height: 320px; overflow: auto; margin-top: 8px; }
+  .legend-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Strategy builder</h1>
+  <p>Pick assets and a rule, then backtest it against simply buying and holding the same assets. <a href="/">Model dashboard</a></p>
+</header>
+
+<main>
+  <section>
+    <div class="card">
+      <h2><span class="step">1</span>Assets</h2>
+      <div class="chips" id="assetChips"></div>
+      <div class="add-row">
+        <input id="customTicker" placeholder="Other ticker, e.g. VOO or SAAB-B.ST">
+        <button class="btn secondary" id="addTicker" type="button">Add</button>
+      </div>
+      <div class="hint">Any Yahoo Finance symbol works. Crypto uses the -USD form (BTC-USD).</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">2</span>Rule</h2>
+      <div class="templates" id="templates"></div>
+      <div id="params"></div>
+    </div>
+
+    <div class="card">
+      <h2><span class="step">3</span>Period and money</h2>
+      <div class="row">
+        <div><label for="start">From</label><input type="date" id="start"></div>
+        <div><label for="end">To</label><input type="date" id="end"></div>
+      </div>
+      <label for="capital">Starting capital</label>
+      <input type="number" id="capital" value="10000" min="1" step="100">
+      <button class="btn big" id="run" type="button">Run backtest</button>
+      <div id="formError"></div>
+    </div>
+  </section>
+
+  <section>
+    <div id="demoBanner"></div>
+    <div class="card" id="results">
+      <div class="empty">Results show up here. Fees, taxes and slippage are not included yet.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+const state = { templates: [], assets: [], template: null, suggested: [] };
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function isoDate(d) { return d.toISOString().slice(0, 10); }
+
+async function init() {
+  const today = new Date();
+  const start = new Date(today); start.setFullYear(today.getFullYear() - 5);
+  const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+  $('start').value = isoDate(start); $('end').value = isoDate(yesterday);
+  $('end').max = isoDate(yesterday);
+
+  try {
+    const res = await fetch('/api/strategy-templates');
+    const data = await res.json();
+    state.templates = data.templates;
+    state.suggested = data.suggested_assets;
+    if (data.demo_data) showDemoBanner();
+  } catch (e) {
+    $('formError').innerHTML = `<div class="error">Couldn't reach the server: ${esc(e.message)}</div>`;
+    return;
+  }
+  state.assets = ['SPY', 'TLT'];
+  state.template = state.templates[0].key;
+  renderAssets(); renderTemplates(); renderParams();
+}
+
+function showDemoBanner() {
+  $('demoBanner').innerHTML = '<div class="banner"><strong>Demo data.</strong> The server is running with made-up prices (MAD_PURJO_DEMO_DATA=1), so results say nothing about real markets.</div>';
+}
+
+function renderAssets() {
+  const known = state.suggested.map(a => a.ticker);
+  const extra = state.assets.filter(t => !known.includes(t)).map(t => ({ ticker: t, name: t }));
+  $('assetChips').innerHTML = [...state.suggested, ...extra].map(a =>
+    `<button type="button" class="chip ${state.assets.includes(a.ticker) ? 'on' : ''}" data-t="${esc(a.ticker)}" title="${esc(a.name)}">${esc(a.ticker)}</button>`
+  ).join('');
+  $('assetChips').querySelectorAll('.chip').forEach(b => b.onclick = () => toggleAsset(b.dataset.t));
+}
+
+function toggleAsset(t) {
+  state.assets = state.assets.includes(t) ? state.assets.filter(x => x !== t) : [...state.assets, t];
+  renderAssets(); renderParams();
+}
+
+function addCustom() {
+  const t = $('customTicker').value.trim().toUpperCase();
+  if (t && !state.assets.includes(t)) { state.assets.push(t); renderAssets(); renderParams(); }
+  $('customTicker').value = '';
+}
+$('addTicker').onclick = addCustom;
+$('customTicker').addEventListener('keydown', e => { if (e.key === 'Enter') addCustom(); });
+
+function renderTemplates() {
+  $('templates').innerHTML = state.templates.map(t =>
+    `<button type="button" class="tpl ${t.key === state.template ? 'on' : ''}" data-k="${t.key}"><strong>${esc(t.name)}</strong><span>${esc(t.description)}</span></button>`
+  ).join('');
+  $('templates').querySelectorAll('.tpl').forEach(b => b.onclick = () => { state.template = b.dataset.k; renderTemplates(); renderParams(); });
+}
+
+function currentTemplate() { return state.templates.find(t => t.key === state.template); }
+
+function renderParams() {
+  const tpl = currentTemplate();
+  const keep = readParams();
+  $('params').innerHTML = tpl.params.map(p => {
+    const v = keep[p.key] ?? p.default ?? '';
+    if (p.type === 'choice') {
+      return `<label for="p_${p.key}">${esc(p.label)}</label><select id="p_${p.key}" data-p="${p.key}">${
+        p.choices.map(c => `<option ${c === v ? 'selected' : ''}>${c}</option>`).join('')}</select>`;
+    }
+    if (p.type === 'weights') {
+      if (!state.assets.length) return '';
+      const w = (keep.weights) || {};
+      const eq = (100 / state.assets.length).toFixed(1);
+      return `<label>${esc(p.label)}</label><div class="weights-grid">${state.assets.map(t =>
+        `<span>${esc(t)}</span><input type="number" min="0" step="1" placeholder="${eq}" data-w="${esc(t)}" value="${w[t] ?? ''}">`
+      ).join('')}</div><div class="hint">Leave blank for equal weights. Weights are scaled to add up to 100%.</div>`;
+    }
+    return `<label for="p_${p.key}">${esc(p.label)}</label><input type="number" id="p_${p.key}" data-p="${p.key}" min="${p.min ?? ''}" value="${v}">`;
+  }).join('');
+}
+
+function readParams() {
+  const out = {};
+  document.querySelectorAll('[data-p]').forEach(el => { if (el.value !== '') out[el.dataset.p] = el.value; });
+  const w = {};
+  document.querySelectorAll('[data-w]').forEach(el => { if (el.value !== '') w[el.dataset.w] = Number(el.value); });
+  if (Object.keys(w).length) out.weights = w;
+  return out;
+}
+
+$('run').onclick = async () => {
+  $('formError').innerHTML = '';
+  if (!state.assets.length) { $('formError').innerHTML = '<div class="error">Pick at least one asset.</div>'; return; }
+  const body = {
+    template: state.template, assets: state.assets, params: readParams(),
+    start_date: $('start').value, end_date: $('end').value, initial_capital: Number($('capital').value),
+  };
+  $('run').disabled = true; $('run').textContent = 'Running…';
+  $('results').innerHTML = '<div class="empty">Downloading prices and running both backtests…</div>';
+  try {
+    const res = await fetch('/api/backtests', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    renderResults(data);
+  } catch (e) {
+    $('results').innerHTML = '<div class="empty">No results.</div>';
+    $('formError').innerHTML = `<div class="error">${esc(e.message)}</div>`;
+  } finally {
+    $('run').disabled = false; $('run').textContent = 'Run backtest';
+  }
+};
+
+const pct = v => v == null ? '–' : (v * 100).toFixed(1) + '%';
+const num = v => v == null ? '–' : v.toFixed(2);
+const money = v => v == null ? '–' : v.toLocaleString(undefined, { maximumFractionDigits: 0 });
+
+function cmp(a, b, higherIsBetter = true) {
+  if (a == null || b == null) return '';
+  return (higherIsBetter ? a > b : a < b) ? 'good' : (a === b ? '' : 'bad');
+}
+
+function renderResults(d) {
+  if (d.demo_data) showDemoBanner();
+  const s = d.strategy.metrics, b = d.benchmark.metrics;
+  const rows = [
+    ['Total return', pct(s.total_return), pct(b.total_return), cmp(s.total_return, b.total_return)],
+    ['Annual return', pct(s.annual_return), pct(b.annual_return), cmp(s.annual_return, b.annual_return)],
+    ['Max drawdown', pct(s.max_drawdown), pct(b.max_drawdown), cmp(s.max_drawdown, b.max_drawdown)],
+    ['Sharpe ratio', num(s.sharpe), num(b.sharpe), cmp(s.sharpe, b.sharpe)],
+    ['Volatility (annual)', pct(s.volatility), pct(b.volatility), cmp(s.volatility, b.volatility, false)],
+    ['Final value', money(s.final_value), money(b.final_value), cmp(s.final_value, b.final_value)],
+    ['Trades', d.strategy.trades.length, d.benchmark.trades.length, ''],
+  ];
+  const trades = d.strategy.trades.slice().reverse();
+  $('results').innerHTML = `
+    <h2>${esc(d.template_name)} on ${d.assets.map(esc).join(', ')}</h2>
+    <div class="hint" style="margin:-6px 0 14px">${d.start_date} to ${d.end_date}, starting with ${money(d.initial_capital)}</div>
+    <div class="kpis">
+      <div class="kpi"><div class="k">Total return</div><div class="v">${pct(s.total_return)}</div><div class="b">Buy and hold ${pct(b.total_return)}</div></div>
+      <div class="kpi"><div class="k">Max drawdown</div><div class="v">${pct(s.max_drawdown)}</div><div class="b">Buy and hold ${pct(b.max_drawdown)}</div></div>
+      <div class="kpi"><div class="k">Sharpe ratio</div><div class="v">${num(s.sharpe)}</div><div class="b">Buy and hold ${num(b.sharpe)}</div></div>
+    </div>
+    <div id="chart"></div>
+    <table style="margin-top:12px">
+      <thead><tr><th></th><th><span class="legend-dot" style="background:var(--accent)"></span>Your strategy</th><th><span class="legend-dot" style="background:var(--bench)"></span>Buy and hold (equal weight)</th></tr></thead>
+      <tbody>${rows.map(r => `<tr><td>${r[0]}</td><td class="${r[3]}">${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</tbody>
+    </table>
+    <div class="hint" style="margin-top:8px">Sharpe uses a 0% risk-free rate. No fees, taxes or slippage. Trades fill at the day's closing price.</div>
+    <details style="margin-top:16px"><summary>Strategy trades (${trades.length})</summary>
+      <div class="scroll"><table><thead><tr><th>Date</th><th>Side</th><th>Asset</th><th>Amount</th><th>Price</th><th>Value</th></tr></thead>
+      <tbody>${trades.map(t => `<tr><td>${t.date}</td><td>${t.side}</td><td>${esc(t.ticker)}</td><td>${t.amount.toFixed(4)}</td><td>${t.price.toFixed(2)}</td><td>${money(t.value)}</td></tr>`).join('')}</tbody></table></div>
+    </details>`;
+  drawChart(d);
+}
+
+function drawChart(d) {
+  const css = getComputedStyle(document.documentElement);
+  const c = n => css.getPropertyValue(n).trim();
+  const line = (curve, name, color, width) => ({
+    x: curve.map(p => p.date), y: curve.map(p => p.value), name, type: 'scatter', mode: 'lines',
+    line: { color, width }, hovertemplate: '%{x}<br>%{y:,.0f}<extra>' + name + '</extra>',
+  });
+  Plotly.newPlot('chart', [
+    line(d.benchmark.equity_curve, 'Buy and hold', c('--bench'), 1.5),
+    line(d.strategy.equity_curve, 'Your strategy', c('--accent'), 2.2),
+  ], {
+    margin: { l: 56, r: 12, t: 8, b: 36 }, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+    font: { color: c('--muted'), size: 12 },
+    xaxis: { gridcolor: c('--line') }, yaxis: { gridcolor: c('--line'), tickformat: ',.0f', title: { text: 'Portfolio value' } },
+    legend: { orientation: 'h', y: 1.08, x: 0 }, hovermode: 'x unified',
+  }, { displayModeBar: false, responsive: true });
+}
+
+init();
+</script>
+</body>
+</html>

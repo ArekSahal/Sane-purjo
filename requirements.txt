@@ -1,0 +1,16 @@
+pandas
+matplotlib
+tqdm
+python-dateutil
+requests
+yfinance
+python-binance
+supabase
+python-dotenv
+flask
+flask-cors
+# Only needed for the legacy Streamlit dashboard (src/visualisation.py)
+streamlit
+altair
+psycopg2-binary
+pytest
