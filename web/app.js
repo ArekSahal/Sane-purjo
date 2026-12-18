@@ -110,6 +110,7 @@ let session = null;
 const routes = [
   [/^#?\/?$/, "strategies", viewStrategies],
   [/^#\/new$/, "strategies", viewNewStrategy],
+  [/^#\/new\/write$/, "strategies", viewFreeformStrategy],
   [/^#\/s\/([\w-]+)$/, "strategies", viewStrategy],
   [/^#\/today$/, "today", viewToday],
   [/^#\/paper$/, "paper", viewPaper],
@@ -212,13 +213,21 @@ function statusPill(s) {
   return html`<span class="pill ${rec.action}">${label}</span>`;
 }
 
+/** Two big numbers for list cards. */
+function quickStats(m) {
+  if (!m) return html``;
+  return html`<div class="stats">
+    <div class="stat"><div class="label">Per year</div><div class="value ${tone(m.annual_return)}">${signedPct(m.annual_return)}</div></div>
+    <div class="stat"><div class="label">Worst drop</div><div class="value bad">${pct(m.max_drawdown)}</div></div>
+  </div>`;
+}
+
 function metricStats(m, bm) {
   if (!m) return html``;
   const vs = (k) => (bm && bm[k] !== null && bm[k] !== undefined ? html`<div class="sub">Benchmark ${pct(bm[k])}</div>` : html``);
   return html`<div class="stats">
-    <div class="stat"><div class="label">Yearly return</div><div class="value ${tone(m.annual_return)}">${pct(m.annual_return)}</div>${vs("annual_return")}</div>
+    <div class="stat"><div class="label">Per year</div><div class="value ${tone(m.annual_return)}">${signedPct(m.annual_return)}</div>${vs("annual_return")}</div>
     <div class="stat"><div class="label">Worst drop</div><div class="value bad">${pct(m.max_drawdown)}</div>${vs("max_drawdown")}</div>
-    <div class="stat"><div class="label">Sharpe</div><div class="value">${num(m.sharpe, 2)}</div>${bm ? html`<div class="sub">Benchmark ${num(bm.sharpe, 2)}</div>` : html``}</div>
   </div>`;
 }
 
@@ -227,7 +236,8 @@ async function viewStrategies() {
     .select("id,name,market,summary,status,error,backtest->metrics,backtest->benchmark_metrics,recommendation,is_favorite,created_at")
     .order("is_favorite", { ascending: false }).order("created_at", { ascending: false }));
   render(html`
-    <h1>Your strategies</h1>
+    <h1>Strategies</h1>
+    ${strategies.length ? html`<a class="btn primary block" style="margin:4px 0 8px" href="#/new">+ New strategy</a>` : html``}
     ${strategies.length === 0 ? html`
       <div class="card">
         <h3>Start with an idea</h3>
@@ -239,13 +249,12 @@ async function viewStrategies() {
         <div class="card-row">
           <div>
             <h3>${s.is_favorite ? "★ " : ""}${s.name}</h3>
-            <div class="muted small">${MARKETS[s.market]?.label || s.market}${s.summary ? html` · ${s.summary}` : html``}</div>
+            <div class="muted small">${MARKETS[s.market]?.label || s.market}</div>
           </div>
           ${statusPill(s)}
         </div>
-        ${s.status === "error" ? html`<div class="notice error small">${s.error}</div>` : metricStats(s.metrics, s.benchmark_metrics)}
+        ${s.status === "error" ? html`<div class="notice error small">${s.error}</div>` : quickStats(s.metrics)}
       </a>`)}
-    ${strategies.length ? html`<a class="btn primary fab" href="#/new">+ New strategy</a>` : html``}
   `);
 }
 
@@ -267,13 +276,168 @@ const EXAMPLES = {
   ],
 };
 
+// Guided "new strategy" flow ------------------------------------------------
+// A few simple questions, each with a tip, that build a plain-language
+// description. Claude then turns the description into exact rules, the same as
+// when the user writes it themselves.
+
+const UNIVERSE_TEXT = {
+  us: "from the S&P 100 stocks",
+  se: "from the Stockholm Large Cap stocks",
+  crypto: "from the 20 largest coins",
+};
+const MARKET_INFO = {
+  us: "Apple, Microsoft, Nvidia, index funds like SPY. Prices in USD.",
+  se: "Volvo, Ericsson, Investor, the big banks. Prices in SEK.",
+  crypto: "Bitcoin, Ethereum and other large coins. Trades every day.",
+};
+const PICKS = {
+  largest: { label: "The biggest companies", info: "Rank by market cap and hold the largest.", crypto: "The biggest coins",
+    text: (n, m) => `Hold the ${n} largest ${m === "crypto" ? "coins" : "companies"} by market cap ${UNIVERSE_TEXT[m]}.` },
+  momentum: { label: "The strongest recent risers", info: "Momentum: hold what has gone up the most lately.",
+    text: (n, m) => `Hold the ${n} ${m === "crypto" ? "coins" : "stocks"} ${UNIVERSE_TEXT[m]} with the best return over the last 6 months.` },
+  calm: { label: "The calmest ones", info: "Low volatility: hold what moves the least.",
+    text: (n, m) => `Hold the ${n} ${m === "crypto" ? "coins" : "stocks"} ${UNIVERSE_TEXT[m]} with the lowest volatility over the last 6 months.` },
+  own: { label: "My own picks", info: "Name the stocks or coins yourself.",
+    text: (n, m, own) => `Hold ${own || "my chosen assets"}.` },
+};
+const PROTECT = {
+  none: { label: "Always stay invested", info: "Simple. You ride out every drop.", text: () => "" },
+  market: { label: "Go to cash when the market falls", info: "Sell everything when the index is below its 200-day average.",
+    text: (m) => `Go to cash when ${{ us: "SPY", se: "the OMXS30 index", crypto: "BTC" }[m]} is below its 200-day average.` },
+  each: { label: "Sell a holding when its trend turns down", info: "Each one is sold when it falls below its 200-day average.",
+    text: () => "Only hold an asset while its price is above its 200-day average." },
+  stop: { label: "Sell after a big drop", info: "Sell a holding that falls 15% from its recent high.",
+    text: () => "Sell a holding when it is down 15% or more from its highest price in the last 3 months." },
+};
+const FREQ = { weekly: "every week", monthly: "every month", quarterly: "every quarter" };
+const WEIGHT = { equal: "Equal parts", calm: "More in the calmer ones" };
+
+let guide = null;
+function newGuide() {
+  return { step: 0, market: localStorage.getItem("mp.market") || "se", pick: null, n: 5, own: "",
+    protect: null, freq: "monthly", weight: "equal", extra: "" };
+}
+
+function guideText(g) {
+  const parts = [PICKS[g.pick].text(g.n, g.market, g.own.trim()), PROTECT[g.protect].text(g.market),
+    `Rebalance ${FREQ[g.freq]}${g.weight === "calm" ? ", giving more weight to the calmer assets" : " in equal parts"}.`];
+  if (g.extra.trim()) parts.push(g.extra.trim());
+  return parts.filter(Boolean).join(" ");
+}
+
+function optionList(name, options, current, extra = () => html``) {
+  return html`<div class="options">${Object.entries(options).map(([k, o]) => html`
+    <button type="button" class="option ${k === current ? "on" : ""}" data-${name}="${k}">
+      <span class="o-title">${typeof o === "string" ? o : o.label}</span>
+      ${o.info ? html`<span class="o-info">${o.info}</span>` : html``}${extra(k)}
+    </button>`)}</div>`;
+}
+
 function viewNewStrategy() {
+  if (!guide || guide.done) guide = newGuide();
+  const g = guide;
+  const steps = ["Market", "What to buy", "Protection", "How often", "Check and create"];
+  const tip = (t) => html`<div class="tip"><b>Tip</b> ${t}</div>`;
+  const nav = (canNext, nextLabel = "Next") => html`
+    <div class="guide-nav">
+      ${g.step > 0 ? html`<button type="button" class="btn" id="g-back">Back</button>` : html`<a class="btn" href="#/">Cancel</a>`}
+      <button type="button" class="btn primary" id="g-next" ${canNext ? raw("") : raw("disabled")}>${nextLabel}</button>
+    </div>`;
+  let body;
+  if (g.step === 0) {
+    body = html`
+      <h2 class="q">Which market do you want to invest in?</h2>
+      ${optionList("market", Object.fromEntries(Object.entries(MARKETS).map(([k, m]) => [k, { label: m.label, info: MARKET_INFO[k] }])), g.market)}
+      ${tip("Start with the market you know best. You can make more strategies later for the others.")}
+      ${nav(!!g.market)}`;
+  } else if (g.step === 1) {
+    const picks = Object.fromEntries(Object.entries(PICKS).map(([k, p]) => [k, { ...p, label: g.market === "crypto" && p.crypto ? p.crypto : p.label }]));
+    body = html`
+      <h2 class="q">What should the strategy buy?</h2>
+      ${optionList("pick", picks, g.pick)}
+      ${g.pick && g.pick !== "own" ? html`
+        <label for="g-n">How many to hold at a time?</label>
+        <input id="g-n" type="number" inputmode="numeric" min="1" max="30" value="${g.n}">` : html``}
+      ${g.pick === "own" ? html`
+        <label for="g-own">Which ones?</label>
+        <input id="g-own" type="text" placeholder="${{ us: "e.g. Apple, Microsoft, Nvidia", se: "e.g. Volvo B, Investor B, Atlas Copco A", crypto: "e.g. Bitcoin and Ethereum" }[g.market]}" value="${g.own}">` : html``}
+      ${tip("Holding 5 to 10 assets spreads the risk. With just 1 or 2, a single bad company can hurt a lot.")}
+      ${nav(!!g.pick && (g.pick !== "own" || g.own.trim().length > 1))}`;
+  } else if (g.step === 2) {
+    body = html`
+      <h2 class="q">How should it protect you in a crash?</h2>
+      ${optionList("protect", PROTECT, g.protect)}
+      ${tip("Rules like these often cut big losses, like 2008 or 2020, but they can also sell too late and buy back too late. The backtest shows you the trade-off.")}
+      ${nav(!!g.protect)}`;
+  } else if (g.step === 3) {
+    body = html`
+      <h2 class="q">How often should it check and trade?</h2>
+      ${optionList("freq", { weekly: { label: "Every week", info: "Reacts faster, trades more." }, monthly: { label: "Every month", info: "A good default for most strategies." }, quarterly: { label: "Every quarter", info: "Very few trades and low fees." } }, g.freq)}
+      <h2 class="q" style="margin-top:24px">How should the money be split?</h2>
+      ${optionList("weight", { equal: { label: WEIGHT.equal, info: "The same amount in each holding." }, calm: { label: WEIGHT.calm, info: "Less money in the ones that swing a lot." } }, g.weight)}
+      ${tip("Checking less often means fewer trades, so less goes to fees and taxes.")}
+      ${nav(true)}`;
+  } else {
+    body = html`
+      <h2 class="q">Here's your strategy</h2>
+      <p class="muted">Claude turns this into exact rules. You can edit the text first.</p>
+      <textarea id="g-text" maxlength="4000" style="min-height:190px">${guideText(g)}</textarea>
+      ${tip("After it's created you'll see a 5-year backtest. If you don't like the result, use \"Change it\" on the strategy page to adjust it in plain words.")}
+      ${nav(true, "Create strategy")}`;
+  }
+  render(html`
+    <a href="#/" class="back">‹ Strategies</a>
+    <h1>New strategy</h1>
+    <div class="progress" aria-label="Step ${g.step + 1} of ${steps.length}">${steps.map((_, i) => html`<span class="${i <= g.step ? "on" : ""}"></span>`)}</div>
+    <div class="muted small">Step ${g.step + 1} of ${steps.length} · ${steps[g.step]}</div>
+    ${body}
+    <p class="center small" style="padding:18px 0 0"><a href="#/new/write">Rather write it in your own words?</a></p>`);
+
+  const redraw = () => { const y = window.scrollY; viewNewStrategy(); window.scrollTo(0, y); };
+  document.querySelectorAll(".option").forEach((b) => (b.onclick = () => {
+    for (const key of ["market", "pick", "protect", "freq", "weight"]) {
+      if (b.dataset[key]) {
+        g[key] = b.dataset[key];
+        if (key === "market") localStorage.setItem("mp.market", g.market);
+      }
+    }
+    redraw();
+  }));
+  const n = document.getElementById("g-n");
+  if (n) n.oninput = () => { g.n = Math.max(1, Math.min(30, Math.round(Number(n.value) || 1))); };
+  const own = document.getElementById("g-own");
+  if (own) own.oninput = () => {
+    g.own = own.value;
+    document.getElementById("g-next").disabled = own.value.trim().length < 2;
+  };
+  document.getElementById("g-back")?.addEventListener("click", () => { g.step -= 1; viewNewStrategy(); });
+  document.getElementById("g-next").onclick = async (e) => {
+    if (g.step < steps.length - 1) { g.step += 1; return viewNewStrategy(); }
+    const btn = e.currentTarget;
+    const prompt = document.getElementById("g-text").value.trim();
+    if (prompt.length < 5) return toast("The description is empty.");
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner"></span> Claude is designing it…';
+    try {
+      const res = await callFunction("generate-strategy", { prompt, market: g.market });
+      g.done = true;
+      location.hash = `#/s/${res.strategy.id}`;
+    } catch (err) {
+      toast(err.message);
+      btn.disabled = false;
+      btn.textContent = "Create strategy";
+    }
+  };
+}
+
+function viewFreeformStrategy() {
   let market = localStorage.getItem("mp.market") || "us";
   const draw = () => {
     render(html`
-      <a href="#/" class="small">‹ Strategies</a>
-      <h1>New strategy</h1>
-      <p class="muted small">Describe what you want in your own words, in English or Swedish. Claude turns it into exact rules you can read, and the strategy is backtested automatically.</p>
+      <a href="#/new" class="back">‹ Guided setup</a>
+      <h1>Write your strategy</h1>
+      <p class="lead">Describe it in your own words, in English or Swedish. Claude turns it into exact rules and it gets backtested automatically.</p>
       <label>Market</label>
       <div class="segmented" id="market">
         ${Object.entries(MARKETS).map(([k, m]) => html`<button type="button" data-m="${k}" class="${k === market ? "on" : ""}">${m.label}</button>`)}
@@ -410,10 +574,13 @@ function lineChart(series, { height = 190, money: ccy = null } = {}) {
 function recommendationView(rec, market, { calculator = false } = {}) {
   if (!rec) return html`<p class="muted">No recommendation yet. It appears after the first backtest.</p>`;
   const ccy = MARKETS[market]?.currency || "USD";
-  const changes = rec.changes?.length ? html`<ul class="plain">${rec.changes.map((c) => html`<li><b>${{ buy: "Buy", sell: "Sell", increase: "Add to", decrease: "Trim" }[c.action] || c.action}</b> ${displayTicker(c.ticker)} <span class="muted">(${pct(c.from, 0)} → ${pct(c.to, 0)})</span></li>`)}</ul>` : html``;
+  const changes = rec.changes?.length ? html`<ul class="moves">${rec.changes.map((c) => html`<li><span><span class="act ${c.action}">${{ buy: "Buy", sell: "Sell", increase: "Add to", decrease: "Trim" }[c.action] || c.action}</span> ${displayTicker(c.ticker)}</span><span class="muted">${pct(c.from, 0)} → ${pct(c.to, 0)}</span></li>`)}</ul>` : html``;
+  const n = rec.targets.length;
   return html`
-    <div class="card-row"><div><b>${rec.summary}</b><div class="muted small">Based on the close of ${fmtDate(rec.as_of)}. Next check around ${fmtDate(rec.next_rebalance)}.</div></div>${statusPill({ status: "ready", recommendation: rec })}</div>
+    <div class="card-row"><div class="rec-head">${rec.summary}</div>${statusPill({ status: "ready", recommendation: rec })}</div>
+    <div class="muted small">Based on the close of ${fmtDate(rec.as_of)}. Next check ${fmtDate(rec.next_rebalance)}.</div>
     ${rec.is_rebalance_day ? changes : html``}
+    <details class="more"><summary>${n ? `What to hold (${n} ${n === 1 ? "asset" : "assets"})` : "What to hold"}</summary>
     <div class="table-wrap"><table>
       <thead><tr><th>Asset</th><th class="num">Target</th><th class="num">Last price</th>${calculator ? html`<th class="num">Amount</th>` : html``}</tr></thead>
       <tbody>
@@ -424,7 +591,8 @@ function recommendationView(rec, market, { calculator = false } = {}) {
     ${calculator ? html`
       <label for="calc">How much would you invest? (${ccy})</label>
       <input id="calc" type="number" inputmode="decimal" min="0" placeholder="e.g. 10000">
-      <div class="hint">Shows how many units to hold at the last price. Prices are in ${ccy}.</div>` : html``}`;
+      <div class="hint">Shows how many units to hold at the last price. Prices are in ${ccy}.</div>` : html``}
+    </details>`;
 }
 
 function wireCalculator(market) {
@@ -450,9 +618,9 @@ async function viewStrategy(id) {
   if (bt.benchmark_curve?.length) series.push({ label: `Benchmark (${displayTicker(bt.benchmark_symbol)})`, color: "var(--chart-2)", width: 1.5, points: bt.benchmark_curve });
 
   render(html`
-    <a href="#/" class="small">‹ Strategies</a>
+    <a href="#/" class="back">‹ Strategies</a>
     <div class="card-row" style="margin-top:6px">
-      <div><h1>${s.name}</h1><div class="muted small">${MARKETS[s.market]?.label}${s.summary ? html` · ${s.summary}` : html``}</div></div>
+      <div><h1>${s.name}</h1><div class="muted">${MARKETS[s.market]?.label}</div>${s.summary ? html`<p class="lead" style="margin-top:6px">${s.summary}</p>` : html``}</div>
       <button class="star ${s.is_favorite ? "on" : ""}" id="fav" aria-label="Favourite">${s.is_favorite ? "★" : "☆"}</button>
     </div>
 
@@ -468,11 +636,14 @@ async function viewStrategy(id) {
         <div class="muted small">${fmtDate(bt.backtest_start)} – ${fmtDate(bt.backtest_end)} · 10,000 invested</div>
         ${raw(lineChart(series)[RAW])}
         ${metricStats(m, bm)}
-        <div class="stats">
+        <details class="more"><summary>More numbers</summary>
+        <div class="stats" style="margin-top:4px">
           <div class="stat"><div class="label">Total return</div><div class="value ${tone(m.total_return)}">${pct(m.total_return, 0)}</div>${bm ? html`<div class="sub">Benchmark ${pct(bm.total_return, 0)}</div>` : html``}</div>
           <div class="stat"><div class="label">Volatility</div><div class="value">${pct(m.volatility)}</div>${bm ? html`<div class="sub">Benchmark ${pct(bm.volatility)}</div>` : html``}</div>
           <div class="stat"><div class="label">Invested</div><div class="value">${pct(m.exposure, 0)}</div><div class="sub">${num(m.trades, 0)} trades</div></div>
+          <div class="stat"><div class="label">Sharpe</div><div class="value">${num(m.sharpe, 2)}</div>${bm ? html`<div class="sub">Benchmark ${num(bm.sharpe, 2)}</div>` : html``}</div>
         </div>
+        </details>
         ${(bt.warnings || []).map((w) => html`<div class="notice warn small">${w}</div>`)}
         <p class="muted small">Past results don't predict future returns. Backtests assume trades at the next day's close and ${num(s.spec.cost_pct ?? 0.1, 2)}% cost per trade, and don't include taxes or dividends beyond what's in adjusted prices.</p>
       </div>` : html``}
@@ -491,7 +662,7 @@ async function viewStrategy(id) {
       <button class="btn block" type="submit">Update strategy</button>
     </form>
 
-    <div class="btn-row">
+    <div class="btn-row stack" style="margin-top:28px">
       ${s.status === "ready" ? html`<a class="btn primary" href="#/paper/new?strategy=${s.id}">Paper trade this</a>` : html``}
       <button class="btn" id="rename">Rename</button>
       <button class="btn danger" id="delete">Delete</button>
@@ -553,12 +724,12 @@ async function viewToday() {
   const trading = withRec.filter((s) => ["trade", "rebalance"].includes(s.recommendation.action));
   render(html`
     <h1>Today</h1>
-    <p class="muted small">Recommendations from each strategy's rules, based on the latest close. They update every morning around 06:30 Swedish time.</p>
+    <p class="lead">What each strategy says to do. Updated every morning.</p>
     ${withRec.length === 0 ? html`<div class="card"><p class="muted">No recommendations yet. <a href="#/new">Create a strategy</a> and they appear here after its first backtest.</p></div>` : html``}
     ${trading.length ? html`<div class="notice"><b>${trading.length}</b> of ${withRec.length} strategies want you to trade today.</div>` : withRec.length ? html`<div class="notice">No trades needed today. Everything is on hold.</div>` : html``}
     ${withRec.map((s) => html`
       <div class="card">
-        <div class="card-row" style="margin-bottom:6px"><h3><a href="#/s/${s.id}">${s.is_favorite ? "★ " : ""}${s.name}</a></h3><span class="pill">${MARKETS[s.market]?.short}</span></div>
+        <div class="card-row" style="margin-bottom:10px"><h3><a href="#/s/${s.id}">${s.is_favorite ? "★ " : ""}${s.name}</a></h3><span class="pill">${MARKETS[s.market]?.short}</span></div>
         ${recommendationView(s.recommendation, s.market)}
       </div>`)}
   `);
@@ -574,7 +745,8 @@ async function viewPaper() {
     .order("created_at", { ascending: false }));
   render(html`
     <h1>Paper portfolios</h1>
-    <p class="muted small">Pretend money that follows a strategy's trades automatically, so you can see how it would go before using real money.</p>
+    <p class="lead">Pretend money that follows a strategy automatically.</p>
+    ${portfolios.length ? html`<a class="btn primary block" style="margin:0 0 8px" href="#/paper/new">+ New paper portfolio</a>` : html``}
     ${portfolios.length === 0 ? html`<div class="card"><p class="muted">No paper portfolios yet.</p><a class="btn primary block" href="#/paper/new">Start one</a></div>` : html``}
     ${portfolios.map((p) => {
       const ret = p.value && p.starting_cash ? p.value / p.starting_cash - 1 : null;
@@ -585,25 +757,24 @@ async function viewPaper() {
             ${p.status === "pending" ? html`<span class="pill pending">Starting…</span>` : p.status === "paused" ? html`<span class="pill">Paused</span>` : html``}
           </div>
           <div class="stats">
-            <div class="stat"><div class="label">Value</div><div class="value">${money(p.value, p.currency)}</div></div>
+            <div class="stat"><div class="label">Value</div><div class="value money">${money(p.value, p.currency)}</div></div>
             <div class="stat"><div class="label">Return</div><div class="value ${tone(ret)}">${signedPct(ret)}</div></div>
-            <div class="stat"><div class="label">Updated</div><div class="value small">${fmtDate(p.valued_at)}</div></div>
           </div>
+          <div class="muted small" style="margin-top:8px">Updated ${fmtDate(p.valued_at)}</div>
         </a>`;
     })}
-    ${portfolios.length ? html`<a class="btn primary fab" href="#/paper/new">+ New</a>` : html``}
   `);
 }
 
 async function viewNewPortfolio(strategyId) {
   const strategies = check(await sb.from("strategies").select("id,name,market").eq("status", "ready").order("name"));
   if (!strategies.length) {
-    return render(html`<a href="#/paper" class="small">‹ Paper</a><h1>New paper portfolio</h1>
+    return render(html`<a href="#/paper" class="back">‹ Paper</a><h1>New paper portfolio</h1>
       <div class="card"><p class="muted">You need a backtested strategy first.</p><a class="btn primary block" href="#/new">Create a strategy</a></div>`);
   }
   const lastCcy = localStorage.getItem("mp.currency") || "SEK";
   render(html`
-    <a href="#/paper" class="small">‹ Paper</a>
+    <a href="#/paper" class="back">‹ Paper</a>
     <h1>New paper portfolio</h1>
     <form id="np">
       <label for="strategy">Strategy to follow</label>
@@ -680,16 +851,16 @@ async function viewPortfolio(id) {
   if (points.length) points.unshift({ d: p.created_at.slice(0, 10), v: Number(p.starting_cash) });
 
   render(html`
-    <a href="#/paper" class="small">‹ Paper</a>
+    <a href="#/paper" class="back">‹ Paper</a>
     <h1>${p.name}</h1>
     <div class="muted small">Follows ${p.strategies ? html`<a href="#/s/${p.strategies.id}">${p.strategies.name}</a>` : "a deleted strategy"} · started ${fmtDate(p.created_at)} with ${money(p.starting_cash, ccy)}</div>
     ${p.status === "pending" ? html`<div class="notice"><span class="spinner"></span> Waiting for the first run. It buys at the latest close as soon as the jobs run (usually within minutes if instant runs are set up, otherwise by the next scheduled run).</div>` : html``}
     ${p.status === "paused" ? html`<div class="notice">Paused. It keeps its positions but doesn't trade or update.</div>` : html``}
     ${p.error ? html`<div class="notice error small">Last update failed: ${p.error}</div>` : html``}
     <div class="stats">
-      <div class="stat"><div class="label">Value</div><div class="value">${money(p.value, ccy)}</div></div>
+      <div class="stat"><div class="label">Value</div><div class="value money">${money(p.value, ccy)}</div></div>
       <div class="stat"><div class="label">Return</div><div class="value ${tone(ret)}">${signedPct(ret, 2)}</div><div class="sub">${money(p.value - p.starting_cash, ccy)}</div></div>
-      <div class="stat"><div class="label">Cash</div><div class="value">${money(p.cash, ccy)}</div><div class="sub">${p.value ? pct(p.cash / p.value, 0) : "–"}</div></div>
+      <div class="stat"><div class="label">Cash</div><div class="value money">${money(p.cash, ccy)}</div><div class="sub">${p.value ? pct(p.cash / p.value, 0) : "–"}</div></div>
     </div>
     ${points.length > 1 ? html`<div class="card">${raw(lineChart([{ label: "Value", color: "var(--chart-1)", points }], { money: ccy })[RAW])}</div>` : html``}
 
