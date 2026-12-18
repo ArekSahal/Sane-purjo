@@ -50,12 +50,13 @@ INDICATOR_KINDS = {
     "low": True,          # lowest close in the window
     "drawdown": True,     # close / highest close in window - 1 (0 or negative)
     "const": False,       # a fixed number in "value"
+    "market_cap": False,  # close x shares outstanding (stocks) or circulating supply (crypto)
 }
 OPS = {"gt", "lt", "gte", "lte", "crosses_above", "crosses_below"}
 REBALANCE = ["daily", "weekly", "monthly", "quarterly"]
 WEIGHTINGS = {"equal", "inverse_volatility", "fixed"}
 
-MAX_UNIVERSE = 40
+MAX_UNIVERSE = 100
 MAX_WINDOW = 500
 MAX_RULES = 12
 
@@ -276,6 +277,10 @@ def _iter_indicators(spec):
             yield rule["right"]
     if spec.get("ranking"):
         yield spec["ranking"]["by"]
+
+
+def uses_market_cap(spec):
+    return any(ind["kind"] == "market_cap" for ind in _iter_indicators(spec))
 
 
 def warmup_bars(spec):

@@ -310,6 +310,7 @@ function indicatorText(ind, other) {
     high: `${w}-day high`,
     low: `${w}-day low`,
     drawdown: `drop from ${w}-day high`,
+    market_cap: "market cap",
   }[ind.kind];
   if (ind.kind === "const") {
     t = other && FRACTION_KINDS.has(other.kind) ? pct(ind.value, 1) : num(ind.value, 2);
