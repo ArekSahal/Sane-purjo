@@ -71,6 +71,77 @@ def fetch_closes(market, tickers, start, today=None):
     return df[df.index < today]
 
 
+def _current_share_count(market, yticker):
+    info = {}
+    try:
+        info = dict(yticker.fast_info or {})
+    except Exception:  # noqa: BLE001
+        pass
+    value = info.get("shares")
+    if not value:
+        try:
+            full = yticker.info or {}
+        except Exception:  # noqa: BLE001
+            full = {}
+        value = full.get("circulatingSupply" if market == "crypto" else "sharesOutstanding") \
+            or full.get("sharesOutstanding") or full.get("circulatingSupply")
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
+def fetch_shares(market, tickers, start):
+    """Shares outstanding per ticker (crypto: circulating supply), for market cap.
+
+    Returns a DataFrame (dates x tickers) holding the known values on the
+    dates they were reported; callers forward-fill it onto their price dates.
+    Uses Yahoo's share-count history where it exists. A ticker with no
+    history gets today's count as one constant value, and is listed in
+    `df.attrs["current_only"]`. Tickers with nothing at all are left out.
+    """
+    import yfinance as yf
+
+    start = pd.Timestamp(start)
+    series, current_only = {}, []
+    for t in dict.fromkeys(tickers):
+        if t.startswith("^"):
+            continue
+        yt = yf.Ticker(yahoo_symbol(market, t))
+        s = None
+        if market != "crypto":
+            try:
+                raw = yt.get_shares_full(start=start.strftime("%Y-%m-%d"))
+            except Exception as exc:  # noqa: BLE001
+                log.info("No share history for %s: %s", t, exc)
+                raw = None
+            if raw is not None and len(raw):
+                raw = pd.Series(raw).dropna()
+                raw = raw[raw > 0]
+                if len(raw):
+                    idx = pd.DatetimeIndex(raw.index)
+                    if idx.tz is not None:
+                        idx = idx.tz_convert(None)
+                    raw.index = idx.normalize()
+                    s = raw.groupby(level=0).last().astype(float)
+        if s is None:
+            value = _current_share_count(market, yt)
+            if value is None:
+                log.warning("No share count for %s", t)
+                continue
+            s = pd.Series([value], index=[start])
+            current_only.append(t)
+        else:
+            # Use the earliest known count before the first report so the backtest start has a value.
+            if s.index[0] > start:
+                s = pd.concat([pd.Series([s.iloc[0]], index=[start]), s])
+        series[t] = s
+    df = pd.DataFrame(series).sort_index() if series else pd.DataFrame()
+    df.attrs["current_only"] = current_only
+    return df
+
+
 def fx_rate(from_ccy, to_ccy):
     """How many `to_ccy` one unit of `from_ccy` buys (latest available rate)."""
     if from_ccy == to_ccy:

@@ -6,7 +6,7 @@ import math
 import pandas as pd
 
 from .simulate import downsample, metrics, next_rebalance_date, rebalance_to, simulate
-from .spec import MARKETS, benchmark_for
+from .spec import MARKETS, benchmark_for, uses_market_cap
 
 INITIAL_CAPITAL = 10000.0
 WEIGHT_CHANGE_TO_REPORT = 0.005
@@ -16,10 +16,12 @@ class StrategyDataError(ValueError):
     pass
 
 
-def run_strategy(spec, closes_all, benchmark_closes=None, today=None):
+def run_strategy(spec, closes_all, benchmark_closes=None, today=None, shares=None):
     """Backtest `spec` and build today's recommendation.
 
-    `closes_all` may hold more tickers than the strategy uses.
+    `closes_all` may hold more tickers than the strategy uses. `shares` is
+    an optional shares-outstanding table for the market_cap indicator; its
+    attrs["current_only"] lists tickers that only have today's share count.
     Returns a dict ready to be stored (plus `decisions`, `prices` and
     `last_date` for paper trading).
     """
@@ -34,11 +36,24 @@ def run_strategy(spec, closes_all, benchmark_closes=None, today=None):
         warnings.append(f"No price data for {', '.join(missing)}, so they were left out.")
 
     closes = closes_all[have].dropna(how="all")
+    if uses_market_cap(spec):
+        known = [] if shares is None else [t for t in have if t in shares.columns and shares[t].notna().any()]
+        no_shares = [t for t in have if t not in known]
+        if not known:
+            raise StrategyDataError("Could not get share counts, so market cap can't be calculated right now.")
+        if no_shares:
+            warnings.append(f"No share count for {', '.join(no_shares)}, so they can't be ranked by market cap.")
+        current_only = [t for t in known if t in (shares.attrs.get("current_only") or [])]
+        if current_only:
+            warnings.append(
+                f"No share-count history for {', '.join(current_only)}: market cap uses today's share count "
+                "for the whole backtest, so past share issues and buybacks are missed.")
     start = today - pd.DateOffset(years=spec["backtest_years"])
     first_data = closes.apply(lambda s: s.first_valid_index()).min()
     if first_data > start:
         start = first_data
-    sim = simulate(spec, closes, benchmark=benchmark_closes, start=start, initial_capital=INITIAL_CAPITAL)
+    sim = simulate(spec, closes, benchmark=benchmark_closes, start=start, initial_capital=INITIAL_CAPITAL,
+                   shares=shares)
     warnings += sim.warnings
     if sim.equity.index[0] > pd.Timestamp(today) - pd.DateOffset(years=spec["backtest_years"]) + pd.Timedelta(days=10):
         warnings.append(f"Price history only starts {sim.equity.index[0].date()}, so the backtest is shorter than asked.")

@@ -192,10 +192,11 @@ def target_weights(spec, i, dates, closes, px, entry, exit_, regime, rank, vol, 
     return {t: round(w, 6) for t, w in weights.items()}
 
 
-def simulate(spec, closes, benchmark=None, start=None, initial_capital=10000.0):
+def simulate(spec, closes, benchmark=None, start=None, initial_capital=10000.0, shares=None):
     """Backtest `spec` on `closes` (DataFrame dates x tickers, market currency).
 
     `benchmark` is an optional close Series used by the regime filter.
+    `shares` is an optional shares-outstanding table for the market_cap indicator.
     Trading starts on the first date >= `start` (default: first date).
     """
     ppy = MARKETS[spec["market"]]["periods_per_year"]
@@ -203,8 +204,8 @@ def simulate(spec, closes, benchmark=None, start=None, initial_capital=10000.0):
     px = closes.ffill()
     dates = closes.index
     cache = {}
-    entry = evaluate_group(spec.get("entry"), px, ppy, cache)
-    exit_ = evaluate_group(spec.get("exit"), px, ppy, cache)
+    entry = evaluate_group(spec.get("entry"), px, ppy, cache, shares)
+    exit_ = evaluate_group(spec.get("exit"), px, ppy, cache, shares)
     regime = None
     warnings = []
     if spec.get("regime"):
@@ -213,7 +214,7 @@ def simulate(spec, closes, benchmark=None, start=None, initial_capital=10000.0):
         else:
             b = benchmark.reindex(dates).ffill().to_frame("benchmark")
             regime = evaluate_group(spec["regime"], b, ppy, {})["benchmark"]
-    rank = compute(spec["ranking"]["by"], px, ppy, cache) if spec.get("ranking") else None
+    rank = compute(spec["ranking"]["by"], px, ppy, cache, shares) if spec.get("ranking") else None
     vol = compute({"kind": "volatility", "window": INVERSE_VOL_WINDOW}, px, ppy, {}) \
         if spec["weighting"] == "inverse_volatility" else None
 

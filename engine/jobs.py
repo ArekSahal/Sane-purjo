@@ -20,9 +20,9 @@ from datetime import datetime, timezone
 
 import pandas as pd
 
-from .data import fetch_closes, fx_rate, today_utc
+from .data import fetch_closes, fetch_shares, fx_rate, today_utc
 from .runner import StrategyDataError, paper_step, run_strategy
-from .spec import MARKETS, SpecError, benchmark_for, validate_spec, warmup_bars
+from .spec import MARKETS, SpecError, benchmark_for, uses_market_cap, validate_spec, warmup_bars
 
 log = logging.getLogger("engine.jobs")
 
@@ -87,7 +87,7 @@ class SupabaseDB:
         self.c.table("paper_snapshots").upsert(_json_safe(row), on_conflict="portfolio_id,date").execute()
 
 
-def run_jobs(db, mode="daily", fetch=fetch_closes, fx=fx_rate, today=None):
+def run_jobs(db, mode="daily", fetch=fetch_closes, fx=fx_rate, today=None, fetch_share_counts=fetch_shares):
     today = pd.Timestamp(today) if today is not None else today_utc()
     portfolios = db.portfolios(mode)
     strategies = {s["id"]: s for s in db.strategies(mode)}
@@ -107,8 +107,10 @@ def run_jobs(db, mode="daily", fetch=fetch_closes, fx=fx_rate, today=None):
     # 2. Download prices once per market.
     by_market = {}
     for sid, spec in specs.items():
-        m = by_market.setdefault(spec["market"], {"tickers": set(), "start": today})
+        m = by_market.setdefault(spec["market"], {"tickers": set(), "start": today, "cap_tickers": set()})
         m["tickers"].update(spec["universe"])
+        if uses_market_cap(spec):
+            m["cap_tickers"].update(spec["universe"])
         m["tickers"].add(benchmark_for(spec))
         start = today - pd.DateOffset(years=spec["backtest_years"]) - pd.Timedelta(days=int(warmup_bars(spec) * 1.6) + 10)
         m["start"] = min(m["start"], start)
@@ -119,6 +121,13 @@ def run_jobs(db, mode="daily", fetch=fetch_closes, fx=fx_rate, today=None):
         except Exception as exc:  # noqa: BLE001 - one market failing must not stop the others
             log.error("Price download failed for %s: %s", market, exc)
             prices[market] = exc
+    shares = {}
+    for market, m in by_market.items():
+        if m["cap_tickers"]:
+            try:
+                shares[market] = fetch_share_counts(market, sorted(m["cap_tickers"]), m["start"])
+            except Exception as exc:  # noqa: BLE001 - strategies then report missing share counts
+                log.error("Share-count download failed for %s: %s", market, exc)
 
     # 3. Run every strategy.
     runs = {}
@@ -130,7 +139,7 @@ def run_jobs(db, mode="daily", fetch=fetch_closes, fx=fx_rate, today=None):
                 raise StrategyDataError(f"Could not download {MARKETS[spec['market']]['label']} prices right now.")
             bench_symbol = benchmark_for(spec)
             bench = data[bench_symbol] if bench_symbol in data.columns else None
-            run = run_strategy(spec, data, bench, today=today)
+            run = run_strategy(spec, data, bench, today=today, shares=shares.get(spec["market"]))
         except Exception as exc:  # noqa: BLE001
             log.warning("Strategy %s failed: %s", sid, exc)
             if not isinstance(exc, (StrategyDataError, SpecError)):

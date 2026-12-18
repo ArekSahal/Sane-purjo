@@ -1,4 +1,8 @@
-"""Indicators and rule evaluation on a close-price table (dates x tickers)."""
+"""Indicators and rule evaluation on a close-price table (dates x tickers).
+
+`shares` is an optional table like `closes` with shares outstanding (or a
+coin's circulating supply), used only by the market_cap indicator.
+"""
 
 import numpy as np
 import pandas as pd
@@ -8,7 +12,7 @@ def _key(ind):
     return (ind["kind"], ind.get("window"), ind.get("value"), ind.get("scale"))
 
 
-def compute(ind, closes, periods_per_year, cache=None):
+def compute(ind, closes, periods_per_year, cache=None, shares=None):
     """Return a DataFrame shaped like `closes` with the indicator's values (NaN until warmed up)."""
     if cache is not None and _key(ind) in cache:
         return cache[_key(ind)]
@@ -33,6 +37,15 @@ def compute(ind, closes, periods_per_year, cache=None):
         out = closes.rolling(w, min_periods=w).min()
     elif kind == "drawdown":
         out = closes / closes.rolling(w, min_periods=1).max() - 1
+    elif kind == "market_cap":
+        if shares is None or shares.empty:
+            out = closes * np.nan
+        else:
+            # Share counts are reported on their own dates (often not trading days): carry each
+            # value forward to every later price date.
+            cols = shares.reindex(columns=closes.columns)
+            aligned = cols.reindex(cols.index.union(closes.index)).sort_index().ffill().reindex(closes.index)
+            out = closes * aligned
     else:  # validated earlier, so this is a programming error
         raise ValueError(f"Unknown indicator {kind}")
     if ind.get("scale"):
@@ -53,9 +66,9 @@ def rsi(closes, window):
     return out.where(~(loss == 0) | gain.isna(), 100.0)
 
 
-def evaluate_rule(rule, closes, periods_per_year, cache):
-    left = compute(rule["left"], closes, periods_per_year, cache)
-    right = compute(rule["right"], closes, periods_per_year, cache)
+def evaluate_rule(rule, closes, periods_per_year, cache, shares=None):
+    left = compute(rule["left"], closes, periods_per_year, cache, shares)
+    right = compute(rule["right"], closes, periods_per_year, cache, shares)
     op = rule["op"]
     valid = left.notna() & right.notna()
     if op == "gt":
@@ -78,12 +91,12 @@ def evaluate_rule(rule, closes, periods_per_year, cache):
     return out & valid
 
 
-def evaluate_group(group, closes, periods_per_year, cache=None):
+def evaluate_group(group, closes, periods_per_year, cache=None, shares=None):
     """Boolean DataFrame: True where the group's rules hold. None group -> None."""
     if not group:
         return None
     cache = {} if cache is None else cache
-    results = [evaluate_rule(r, closes, periods_per_year, cache) for r in group["rules"]]
+    results = [evaluate_rule(r, closes, periods_per_year, cache, shares) for r in group["rules"]]
     combined = results[0]
     for r in results[1:]:
         combined = (combined & r) if group["combine"] == "all" else (combined | r)

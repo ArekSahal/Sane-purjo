@@ -228,3 +228,89 @@ def test_run_jobs_end_to_end_with_fake_data():
     assert db.s["s4"]["status"] == "error"
     assert db.p["p1"]["status"] == "active" and db.trades and db.snaps
     assert summary["strategies_ok"] == 2 and summary["portfolios_updated"] == 1
+
+
+# --------------------------------------------------------------------------- market cap
+
+def test_market_cap_ranking_follows_price_and_share_changes():
+    data = closes_frame({
+        "BIG": lambda n: np.full(len(n), 100.0),
+        "GROW": lambda n: 20 + n * 0.2,          # overtakes BIG by price x shares around bar 400
+        "ISSUE": lambda n: np.full(len(n), 30.0),  # becomes the largest after a share issue
+    })
+    shares = pd.DataFrame({"BIG": [10.0], "GROW": [10.0], "ISSUE": [10.0]}, index=[data.index[0]])
+    shares.loc[data.index[700], "ISSUE"] = 100.0
+    shares = shares.sort_index()
+    spec = validate_spec({"market": "us", "universe": ["BIG", "GROW", "ISSUE"], "rebalance": "monthly",
+                          "ranking": {"by": {"kind": "market_cap"}, "order": "desc", "top_n": 1}})
+    assert spec["ranking"]["by"]["kind"] == "market_cap" and spec["ranking"]["by"]["window"] is None
+    sim = simulate(spec, data, start=data.index[0], shares=shares)
+    held = [(d, list(w)) for d, w in sim.decisions]
+    assert held[0][1] == ["BIG"]
+    assert any(w == ["GROW"] for d, w in held if d < data.index[700])
+    assert held[-1][1] == ["ISSUE"]
+
+
+def test_market_cap_without_share_counts_reports_problems():
+    data = closes_frame({"A": lambda n: 100 + n * 0.1, "B": lambda n: 50 + n * 0.1}, periods=800)
+    spec = validate_spec({"market": "us", "universe": ["A", "B"], "backtest_years": 2,
+                          "ranking": {"by": {"kind": "market_cap"}, "top_n": 1}})
+    from engine.runner import StrategyDataError
+    with pytest.raises(StrategyDataError):
+        run_strategy(spec, data, None, today=data.index[-1] + pd.Timedelta(days=1))
+    shares = pd.DataFrame({"A": [5.0]}, index=[data.index[0]])
+    shares.attrs["current_only"] = ["A"]
+    run = run_strategy(spec, data, None, today=data.index[-1] + pd.Timedelta(days=1), shares=shares)
+    assert any("No share count for B" in w for w in run["warnings"])
+    assert any("No share-count history for A" in w for w in run["warnings"])
+    assert run["recommendation"]["targets"][0]["ticker"] == "A"
+
+
+def test_run_jobs_fetches_share_counts_only_for_market_cap_strategies():
+    data = {"us": closes_frame({"A": lambda n: 100 + n * 0.1, "B": lambda n: 90 + n * 0.2,
+                                "SPY": lambda n: 400 + n * 0.1}, periods=1400)}
+    asked = []
+
+    def shares(market, tickers, start):
+        asked.append((market, tickers))
+        return pd.DataFrame({"A": [10.0], "B": [10.0]}, index=[pd.Timestamp("2015-01-01")])
+
+    db = FakeDB(strategies=[
+        {"id": "cap", "user_id": "u", "status": "pending",
+         "spec": {"market": "us", "universe": ["A", "B"], "ranking": {"by": {"kind": "market_cap"}, "top_n": 1}}},
+        {"id": "plain", "user_id": "u", "status": "pending", "spec": {"market": "us", "universe": ["A"]}},
+    ], portfolios=[])
+    summary = run_jobs(db, "process", fetch=lambda m, t, s, today=None: data[m], fx=lambda a, b: 1.0,
+                       today=pd.Timestamp("2025-05-01"), fetch_share_counts=shares)
+    assert summary["strategies_ok"] == 2
+    assert asked == [("us", ["A", "B"])]
+    assert db.s["cap"]["recommendation"]["targets"][0]["ticker"] == "B"
+
+
+def test_fetch_shares_uses_history_or_falls_back_to_current_count(monkeypatch):
+    import sys
+    import types
+
+    from engine.data import fetch_shares
+
+    class FakeTicker:
+        def __init__(self, symbol):
+            self.symbol = symbol
+            self.fast_info = {"shares": 500.0} if symbol == "FLAT.ST" else {}
+            self.info = {"circulatingSupply": 19e6} if symbol == "BTC-USD" else {}
+
+        def get_shares_full(self, start=None):
+            if self.symbol == "HIST.ST":
+                idx = pd.DatetimeIndex(["2022-03-05 00:00", "2022-03-05 12:00", "2023-06-01"]).tz_localize("UTC")
+                return pd.Series([100.0, 110.0, 120.0], index=idx)
+            return None
+
+    monkeypatch.setitem(sys.modules, "yfinance", types.SimpleNamespace(Ticker=FakeTicker))
+    df = fetch_shares("se", ["HIST.ST", "FLAT.ST", "NONE.ST", "^OMX"], "2021-01-01")
+    assert list(df.columns) == ["HIST.ST", "FLAT.ST"]
+    assert df.attrs["current_only"] == ["FLAT.ST"]
+    hist = df["HIST.ST"].dropna()
+    assert hist.loc["2021-01-01"] == 110.0 and hist.loc["2022-03-05"] == 110.0 and hist.iloc[-1] == 120.0
+    assert df["FLAT.ST"].dropna().iloc[0] == 500.0
+    crypto = fetch_shares("crypto", ["BTC"], "2021-01-01")
+    assert crypto["BTC"].iloc[0] == 19e6 and crypto.attrs["current_only"] == ["BTC"]

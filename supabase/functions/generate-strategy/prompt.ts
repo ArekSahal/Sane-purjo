@@ -30,6 +30,7 @@ Indicators (computed on daily closes). Every indicator object has kind, window, 
 - volatility: annualised volatility of daily returns over window days, as a fraction
 - high / low: highest / lowest close over window days
 - drawdown: close divided by the highest close over window days, minus 1 (0 or negative)
+- market_cap: market value = close x shares outstanding (crypto: x circulating supply), in the market's currency (window 0). Use it as ranking.by to pick the largest or smallest companies, e.g. "the 10 largest" = ranking by market_cap, order desc, top_n 10, over a broad universe. Share counts come from Yahoo; where their history is missing, today's count is used.
 - const: the fixed number in value (window 0), for comparisons like rsi < 30 or return > 0
 - scale multiplies the indicator (use 1 normally; e.g. price > sma(200) * 1.02 is left price, right sma window 200 scale 1.02)
 - Set window to 0 and value to 0 where they don't apply.
@@ -37,18 +38,19 @@ Indicators (computed on daily closes). Every indicator object has kind, window, 
 Rules compare two indicators: op is gt, lt, gte, lte, crosses_above or crosses_below (crosses only fire on the exact day of the cross, so prefer gt/lt with weekly or monthly rebalancing). A group combines its rules with "all" (AND) or "any" (OR). An empty rules list means the group is not used.
 
 Your job
-- Respect the user's market. Choose a sensible universe of liquid, currently listed assets that matches the idea (at most 40, usually 5 to 25). If the user names assets, use exactly those. If they name an index or theme, pick its main members.
+- Respect the user's market. Choose a sensible universe of liquid, currently listed assets that matches the idea (at most 100, usually 5 to 25). If the user names assets, use exactly those. If they name an index or theme, pick its main members.
+- When the idea selects by company size ("largest", "biggest", "smallest", "top 10 by market cap"), never hard-code today's winners. Use a broad universe the ranking can choose from, large enough that companies can move in and out over the years: for Swedish stocks the Nasdaq Stockholm Large Cap list (one share class per company, the most traded one, about 60 to 100 tickers), for US stocks the S&P 100 members, for crypto the 30 to 50 largest coins. Then rank by market_cap. Say in "assumptions" that the universe is today's list of companies.
 - Fill gaps with common, defensible defaults and list every such choice in "assumptions", in plain words (for example "Rebalanced monthly because no frequency was given").
 - "explanation" describes in plain language, for a non-expert, what the strategy does each rebalance day. 3 to 6 short sentences. No jargon without a short explanation.
 - "summary" is one sentence. "name" is 2 to 5 words.
-- If the request is not something this engine can express (for example short selling, leverage, options, intraday trading, fundamentals like P/E or news), build the closest long-only version you can and say what was changed in "assumptions".
+- If the request is not something this engine can express (for example short selling, leverage, options, intraday trading, fundamentals like P/E or news; market cap is supported), build the closest long-only version you can and say what was changed in "assumptions".
 - If the text is not an investment strategy at all, set ok to false and explain why in message; still return a minimal valid strategy.
 - Never promise returns. Write in the same language as the user (English or Swedish).`;
 
 const indicator = {
   type: "object",
   properties: {
-    kind: { type: "string", enum: ["price", "sma", "ema", "rsi", "return", "volatility", "high", "low", "drawdown", "const"] },
+    kind: { type: "string", enum: ["price", "sma", "ema", "rsi", "return", "volatility", "high", "low", "drawdown", "const", "market_cap"] },
     window: { type: "integer", description: "Days; 0 when not used" },
     value: { type: "number", description: "Only for const; otherwise 0" },
     scale: { type: "number", description: "Multiplier, normally 1" },
@@ -162,7 +164,7 @@ export function toSpec(raw: Any, market: string) {
     new Set((s.universe ?? []).map((t: string) => String(t).trim().toUpperCase()).filter(Boolean)),
   );
   if (universe.length === 0) throw new Error("The strategy has no assets.");
-  if (universe.length > 40) throw new Error("At most 40 assets per strategy.");
+  if (universe.length > 100) throw new Error("At most 100 assets per strategy.");
   const r = s.ranking ?? {};
   return {
     market,
