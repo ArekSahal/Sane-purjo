@@ -15,7 +15,21 @@ if (!cfg.supabaseUrl || !cfg.supabaseAnonKey) {
   throw new Error("Missing config.js");
 }
 
-const sb = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey);
+// Keep people signed in: the session (with its long-lived refresh token) is
+// saved in localStorage and refreshed in the background, so a sign-in lasts
+// until "Sign out". Asking for persistent storage stops the browser from
+// clearing it when space runs low.
+const sb = createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, storage: window.localStorage },
+});
+function keepStorage() {
+  navigator.storage?.persist?.().catch(() => {});
+}
+
+// Pages opened inside another app (mail, chat or social apps) use a throwaway
+// browser that forgets the sign-in when it closes.
+const isStandalone = window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
 
 // --------------------------------------------------------------------------
 // Small helpers
@@ -133,6 +147,7 @@ window.addEventListener("hashchange", route);
 sb.auth.onAuthStateChange((_event, s) => {
   const changed = !!s !== !!session;
   session = s;
+  if (s) keepStorage();
   if (changed) route();
 });
 sb.auth.getSession().then(({ data }) => { session = data.session; route(); });
@@ -158,6 +173,8 @@ function viewLogin(mode = "signin") {
         <button class="link-btn" id="magic">Email me a sign-in link</button>
         <button class="link-btn" id="switch">${signup ? "I have an account" : "Create an account"}</button>
       </div>
+      ${isIOS && !isStandalone ? html`<p class="hint">To stay signed in, open this page in Safari, tap Share, then
+        "Add to Home Screen", and start the app from that icon. Pages opened from inside other apps forget the sign-in.</p>` : html``}
     </div>`);
   document.getElementById("switch").onclick = () => viewLogin(signup ? "signin" : "signup");
   const redirect = location.origin + location.pathname;
