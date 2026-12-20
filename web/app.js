@@ -117,10 +117,17 @@ const routes = [
   [/^#\/paper\/new(?:\?strategy=([\w-]+))?$/, "paper", viewNewPortfolio],
   [/^#\/p\/([\w-]+)$/, "paper", viewPortfolio],
   [/^#\/account$/, "account", viewAccount],
+  [/^#\/account\/password$/, "account", () => viewSetPassword("change")],
 ];
+
+let recovering = false; // signed in from a "reset password" email: ask for a new password first
 
 async function route() {
   stopPolling();
+  if (session && recovering) {
+    tabbar.hidden = true;
+    return viewSetPassword("recovery");
+  }
   if (!session) {
     tabbar.hidden = true;
     return viewLogin();
@@ -145,10 +152,14 @@ async function route() {
 }
 
 window.addEventListener("hashchange", route);
-sb.auth.onAuthStateChange((_event, s) => {
+sb.auth.onAuthStateChange((event, s) => {
   const changed = !!s !== !!session;
   session = s;
   if (s) keepStorage();
+  if (event === "PASSWORD_RECOVERY") {
+    recovering = true;
+    return route();
+  }
   if (changed) route();
 });
 sb.auth.getSession().then(({ data }) => { session = data.session; route(); });
@@ -168,6 +179,7 @@ function viewLogin(mode = "signin") {
         <input id="email" type="email" autocomplete="email" required>
         <label for="password">Password</label>
         <input id="password" type="password" autocomplete="${signup ? "new-password" : "current-password"}" minlength="8" required>
+        ${signup ? html`` : html`<div style="text-align:right;margin-top:8px"><button type="button" class="link-btn" id="forgot">Forgot password?</button></div>`}
         <button class="btn primary block" type="submit">${signup ? "Create account" : "Sign in"}</button>
       </form>
       <div class="btn-row" style="justify-content:space-between">
@@ -179,6 +191,15 @@ function viewLogin(mode = "signin") {
     </div>`);
   document.getElementById("switch").onclick = () => viewLogin(signup ? "signin" : "signup");
   const redirect = location.origin + location.pathname;
+  document.getElementById("forgot")?.addEventListener("click", async () => {
+    const email = document.getElementById("email").value.trim();
+    if (!email) {
+      document.getElementById("email").focus();
+      return toast("Enter your email above first, then tap “Forgot password?” again.");
+    }
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: redirect });
+    toast(error ? error.message : "Check your email for a link to set a new password.");
+  });
   document.getElementById("magic").onclick = async () => {
     const email = document.getElementById("email").value.trim();
     if (!email) return toast("Enter your email first.");
@@ -197,6 +218,36 @@ function viewLogin(mode = "signin") {
     btn.disabled = false;
     if (error) return toast(error.message);
     if (signup && !data.session) toast("Check your email to confirm your account, then sign in.");
+  };
+}
+
+/** Set a new password: after a reset-password email ("recovery") or from Account ("change"). */
+function viewSetPassword(mode = "change") {
+  render(html`
+    ${mode === "change" ? html`<a href="#/account" class="back">‹ Account</a>` : html``}
+    <div class="card" style="margin-top:${mode === "change" ? "6px" : "24px"}">
+      <h1>${mode === "change" ? "Change password" : "Set a new password"}</h1>
+      <form id="setpw">
+        <label for="pw1">New password</label>
+        <input id="pw1" type="password" autocomplete="new-password" minlength="8" required>
+        <div class="hint">At least 8 characters.</div>
+        <label for="pw2">Repeat it</label>
+        <input id="pw2" type="password" autocomplete="new-password" minlength="8" required>
+        <button class="btn primary block" type="submit">Save password</button>
+      </form>
+    </div>`);
+  document.getElementById("setpw").onsubmit = async (e) => {
+    e.preventDefault();
+    const pw1 = document.getElementById("pw1").value;
+    if (pw1 !== document.getElementById("pw2").value) return toast("The two passwords don't match.");
+    const btn = e.target.querySelector("button");
+    btn.disabled = true;
+    const { error } = await sb.auth.updateUser({ password: pw1 });
+    btn.disabled = false;
+    if (error) return toast(error.message);
+    recovering = false;
+    toast("Password saved.");
+    if (location.hash === "#/" || !location.hash) route(); else location.hash = "#/";
   };
 }
 
@@ -277,156 +328,159 @@ const EXAMPLES = {
 };
 
 // Guided "new strategy" flow ------------------------------------------------
-// A few simple questions, each with a tip, that build a plain-language
-// description. Claude then turns the description into exact rules, the same as
-// when the user writes it themselves.
+// A few open questions, each with idea chips and a tip. Tapping an idea adds
+// a sentence to that step's text, which the user can edit freely or replace
+// with anything else. The parts are joined into a plain-language description
+// that Claude turns into exact rules, the same as free writing.
 
-const UNIVERSE_TEXT = {
-  us: "from the S&P 100 stocks",
-  se: "from the Stockholm Large Cap stocks",
-  crypto: "from the 20 largest coins",
-};
 const MARKET_INFO = {
   us: "Apple, Microsoft, Nvidia, index funds like SPY. Prices in USD.",
   se: "Volvo, Ericsson, Investor, the big banks. Prices in SEK.",
   crypto: "Bitcoin, Ethereum and other large coins. Trades every day.",
 };
-const PICKS = {
-  largest: { label: "The biggest companies", info: "Rank by market cap and hold the largest.", crypto: "The biggest coins",
-    text: (n, m) => `Hold the ${n} largest ${m === "crypto" ? "coins" : "companies"} by market cap ${UNIVERSE_TEXT[m]}.` },
-  momentum: { label: "The strongest recent risers", info: "Momentum: hold what has gone up the most lately.",
-    text: (n, m) => `Hold the ${n} ${m === "crypto" ? "coins" : "stocks"} ${UNIVERSE_TEXT[m]} with the best return over the last 6 months.` },
-  calm: { label: "The calmest ones", info: "Low volatility: hold what moves the least.",
-    text: (n, m) => `Hold the ${n} ${m === "crypto" ? "coins" : "stocks"} ${UNIVERSE_TEXT[m]} with the lowest volatility over the last 6 months.` },
-  own: { label: "My own picks", info: "Name the stocks or coins yourself.",
-    text: (n, m, own) => `Hold ${own || "my chosen assets"}.` },
-};
-const PROTECT = {
-  none: { label: "Always stay invested", info: "Simple. You ride out every drop.", text: () => "" },
-  market: { label: "Go to cash when the market falls", info: "Sell everything when the index is below its 200-day average.",
-    text: (m) => `Go to cash when ${{ us: "SPY", se: "the OMXS30 index", crypto: "BTC" }[m]} is below its 200-day average.` },
-  each: { label: "Sell a holding when its trend turns down", info: "Each one is sold when it falls below its 200-day average.",
-    text: () => "Only hold an asset while its price is above its 200-day average." },
-  stop: { label: "Sell after a big drop", info: "Sell a holding that falls 15% from its recent high.",
-    text: () => "Sell a holding when it is down 15% or more from its highest price in the last 3 months." },
-};
-const FREQ = { weekly: "every week", monthly: "every month", quarterly: "every quarter" };
-const WEIGHT = { equal: "Equal parts", calm: "More in the calmer ones" };
+const INDEX_NAME = { us: "SPY", se: "the OMXS30 index", crypto: "BTC" };
+const BROAD = { us: "the S&P 100 stocks", se: "the Stockholm Large Cap stocks", crypto: "the 20 largest coins" };
+
+const GUIDE_STEPS = [
+  { key: "market", title: "Market", q: "Which market?" },
+  {
+    key: "buy", title: "What to buy", q: "What should it buy?",
+    placeholder: { us: "e.g. Apple, Microsoft and Nvidia, or the 10 biggest tech stocks", se: "e.g. Volvo B, Investor B and Atlas Copco A, or the 5 biggest banks", crypto: "e.g. Bitcoin and Ethereum, or the 5 biggest coins" },
+    ideas: (m) => [
+      [`The biggest`, `Hold the 10 largest ${m === "crypto" ? "coins" : "companies"} by market cap among ${BROAD[m]}.`],
+      [`Recent winners`, `Hold the 5 ${m === "crypto" ? "coins" : "stocks"} among ${BROAD[m]} with the best return over the last 6 months.`],
+      [`The calmest`, `Hold the 5 ${m === "crypto" ? "coins" : "stocks"} among ${BROAD[m]} with the lowest volatility.`],
+      [`Biggest fallers`, `Hold the 5 ${m === "crypto" ? "coins" : "stocks"} among ${BROAD[m]} that fell the most over the last 3 months, hoping they bounce back.`],
+      ...({
+        us: [["Big tech", "Hold Apple, Microsoft, Nvidia, Alphabet, Amazon, Meta and Tesla."], ["Stocks, bonds and gold", "Hold SPY, TLT and GLD."]],
+        se: [["The big banks", "Hold SEB A, Handelsbanken A, Swedbank A and Nordea."], ["Investment companies", "Hold Investor B, Industrivärden C, Kinnevik B and Latour B."]],
+        crypto: [["Bitcoin and Ethereum", "Hold BTC and ETH."], ["Top 5 coins", "Hold BTC, ETH, SOL, XRP and BNB."]],
+      })[m],
+    ],
+    tip: "Name stocks yourself, describe a group, or say how to pick them (biggest, best momentum, biggest drop). Holding 5 to 10 assets spreads the risk.",
+  },
+  {
+    key: "rules", title: "When to buy and sell", q: "When should it buy and sell?", optional: "Leave it empty to stay invested all the time.",
+    placeholder: { us: "e.g. Sell when the price falls below the 100-day average", se: "e.g. Buy when RSI is under 30 and sell when it's over 70", crypto: "e.g. Only hold while BTC is above its 200-day average" },
+    ideas: (m) => [
+      ["Crash filter", `Go to cash when ${INDEX_NAME[m]} is below its 200-day average.`],
+      ["Follow each trend", "Only hold an asset while its price is above its 200-day average."],
+      ["Stop after a big drop", "Sell a holding when it is down 15% from its highest price in the last 3 months."],
+      ["Buy the dip", "Buy when RSI(14) drops below 30 and sell when it goes above 70."],
+      ["Golden cross", "Buy when the 50-day average crosses above the 200-day average and sell when it crosses below."],
+    ],
+    tip: "Rules like these can cut big losses, like in 2008 or 2020, but they can also sell too late and buy back too late. The backtest shows you the trade-off, so try a version with and without.",
+  },
+  {
+    key: "how", title: "How often and how much", q: "How often should it trade, and how should the money be split?", optional: "Leave it empty to check monthly with equal parts.",
+    placeholder: { us: "e.g. Check every week. Put 60% in SPY and 40% in TLT.", se: "e.g. Rebalance every quarter, max 20% in one stock", crypto: "e.g. Check every week, keep 20% in cash" },
+    ideas: () => [
+      ["Every week", "Check and trade every week."],
+      ["Every month", "Check and trade every month."],
+      ["Every quarter", "Check and trade every quarter."],
+      ["Equal parts", "Split the money equally."],
+      ["More in calmer ones", "Put more money in the calmer assets and less in the ones that swing a lot."],
+      ["Max 20% each", "Never put more than 20% in one asset."],
+      ["Keep some cash", "Always keep 10% in cash."],
+    ],
+    tip: "Checking less often means fewer trades, so less goes to fees and taxes. Monthly is a good start.",
+  },
+  { key: "review", title: "Check and create", q: "Here's your strategy" },
+];
 
 let guide = null;
 function newGuide() {
-  return { step: 0, market: localStorage.getItem("mp.market") || "se", pick: null, n: 5, own: "",
-    protect: null, freq: "monthly", weight: "equal", extra: "" };
+  return { step: 0, market: localStorage.getItem("mp.market") || "se", buy: "", rules: "", how: "", review: null };
 }
-
 function guideText(g) {
-  const parts = [PICKS[g.pick].text(g.n, g.market, g.own.trim()), PROTECT[g.protect].text(g.market),
-    `Rebalance ${FREQ[g.freq]}${g.weight === "calm" ? ", giving more weight to the calmer assets" : " in equal parts"}.`];
-  if (g.extra.trim()) parts.push(g.extra.trim());
-  return parts.filter(Boolean).join(" ");
-}
-
-function optionList(name, options, current, extra = () => html``) {
-  return html`<div class="options">${Object.entries(options).map(([k, o]) => html`
-    <button type="button" class="option ${k === current ? "on" : ""}" data-${name}="${k}">
-      <span class="o-title">${typeof o === "string" ? o : o.label}</span>
-      ${o.info ? html`<span class="o-info">${o.info}</span>` : html``}${extra(k)}
-    </button>`)}</div>`;
+  return [g.buy, g.rules, g.how].map((t) => t.trim()).filter(Boolean)
+    .map((t) => (/[.!?]$/.test(t) ? t : `${t}.`)).join(" ");
 }
 
 function viewNewStrategy() {
   if (!guide || guide.done) guide = newGuide();
   const g = guide;
-  const steps = ["Market", "What to buy", "Protection", "How often", "Check and create"];
+  const step = GUIDE_STEPS[g.step];
+  const last = GUIDE_STEPS.length - 1;
   const tip = (t) => html`<div class="tip"><b>Tip</b> ${t}</div>`;
-  const nav = (canNext, nextLabel = "Next") => html`
-    <div class="guide-nav">
-      ${g.step > 0 ? html`<button type="button" class="btn" id="g-back">Back</button>` : html`<a class="btn" href="#/">Cancel</a>`}
-      <button type="button" class="btn primary" id="g-next" ${canNext ? raw("") : raw("disabled")}>${nextLabel}</button>
-    </div>`;
   let body;
-  if (g.step === 0) {
+  if (step.key === "market") {
     body = html`
-      <h2 class="q">Which market do you want to invest in?</h2>
-      ${optionList("market", Object.fromEntries(Object.entries(MARKETS).map(([k, m]) => [k, { label: m.label, info: MARKET_INFO[k] }])), g.market)}
-      ${tip("Start with the market you know best. You can make more strategies later for the others.")}
-      ${nav(!!g.market)}`;
-  } else if (g.step === 1) {
-    const picks = Object.fromEntries(Object.entries(PICKS).map(([k, p]) => [k, { ...p, label: g.market === "crypto" && p.crypto ? p.crypto : p.label }]));
+      <div class="options">${Object.entries(MARKETS).map(([k, m]) => html`
+        <button type="button" class="option ${k === g.market ? "on" : ""}" data-market="${k}">
+          <span class="o-title">${m.label}</span><span class="o-info">${MARKET_INFO[k]}</span>
+        </button>`)}</div>
+      ${tip("Start with the market you know best. You can make more strategies later for the others.")}`;
+  } else if (step.key === "review") {
+    if (g.review === null) g.review = guideText(g);
     body = html`
-      <h2 class="q">What should the strategy buy?</h2>
-      ${optionList("pick", picks, g.pick)}
-      ${g.pick && g.pick !== "own" ? html`
-        <label for="g-n">How many to hold at a time?</label>
-        <input id="g-n" type="number" inputmode="numeric" min="1" max="30" value="${g.n}">` : html``}
-      ${g.pick === "own" ? html`
-        <label for="g-own">Which ones?</label>
-        <input id="g-own" type="text" placeholder="${{ us: "e.g. Apple, Microsoft, Nvidia", se: "e.g. Volvo B, Investor B, Atlas Copco A", crypto: "e.g. Bitcoin and Ethereum" }[g.market]}" value="${g.own}">` : html``}
-      ${tip("Holding 5 to 10 assets spreads the risk. With just 1 or 2, a single bad company can hurt a lot.")}
-      ${nav(!!g.pick && (g.pick !== "own" || g.own.trim().length > 1))}`;
-  } else if (g.step === 2) {
-    body = html`
-      <h2 class="q">How should it protect you in a crash?</h2>
-      ${optionList("protect", PROTECT, g.protect)}
-      ${tip("Rules like these often cut big losses, like 2008 or 2020, but they can also sell too late and buy back too late. The backtest shows you the trade-off.")}
-      ${nav(!!g.protect)}`;
-  } else if (g.step === 3) {
-    body = html`
-      <h2 class="q">How often should it check and trade?</h2>
-      ${optionList("freq", { weekly: { label: "Every week", info: "Reacts faster, trades more." }, monthly: { label: "Every month", info: "A good default for most strategies." }, quarterly: { label: "Every quarter", info: "Very few trades and low fees." } }, g.freq)}
-      <h2 class="q" style="margin-top:24px">How should the money be split?</h2>
-      ${optionList("weight", { equal: { label: WEIGHT.equal, info: "The same amount in each holding." }, calm: { label: WEIGHT.calm, info: "Less money in the ones that swing a lot." } }, g.weight)}
-      ${tip("Checking less often means fewer trades, so less goes to fees and taxes.")}
-      ${nav(true)}`;
+      <p class="muted">Claude turns this into exact rules and fills in anything missing. Edit or add whatever you like.</p>
+      <textarea id="g-text" maxlength="4000" style="min-height:200px">${g.review}</textarea>
+      ${tip("After it's created you'll see a 5-year backtest. Don't like it? Use \"Change it\" on the strategy page and say what to adjust, in plain words.")}`;
   } else {
     body = html`
-      <h2 class="q">Here's your strategy</h2>
-      <p class="muted">Claude turns this into exact rules. You can edit the text first.</p>
-      <textarea id="g-text" maxlength="4000" style="min-height:190px">${guideText(g)}</textarea>
-      ${tip("After it's created you'll see a 5-year backtest. If you don't like the result, use \"Change it\" on the strategy page to adjust it in plain words.")}
-      ${nav(true, "Create strategy")}`;
+      ${step.optional ? html`<p class="muted" style="margin-top:-4px">${step.optional}</p>` : html``}
+      <textarea id="g-part" maxlength="1500" style="min-height:120px" placeholder="${step.placeholder[g.market]}">${g[step.key]}</textarea>
+      <div class="ideas-label">Ideas: tap to add, then edit as you like</div>
+      <div class="chips">${step.ideas(g.market).map(([label, text]) => html`<button type="button" class="chip idea" data-text="${text}">+ ${label}</button>`)}</div>
+      ${tip(step.tip)}`;
   }
   render(html`
     <a href="#/" class="back">‹ Strategies</a>
     <h1>New strategy</h1>
-    <div class="progress" aria-label="Step ${g.step + 1} of ${steps.length}">${steps.map((_, i) => html`<span class="${i <= g.step ? "on" : ""}"></span>`)}</div>
-    <div class="muted small">Step ${g.step + 1} of ${steps.length} · ${steps[g.step]}</div>
+    <div class="progress" style="grid-template-columns:repeat(${GUIDE_STEPS.length},1fr)" aria-label="Step ${g.step + 1} of ${GUIDE_STEPS.length}">${GUIDE_STEPS.map((_, i) => html`<span class="${i <= g.step ? "on" : ""}"></span>`)}</div>
+    <div class="muted small">Step ${g.step + 1} of ${GUIDE_STEPS.length} · ${step.title}</div>
+    <h2 class="q">${step.q}</h2>
     ${body}
-    <p class="center small" style="padding:18px 0 0"><a href="#/new/write">Rather write it in your own words?</a></p>`);
+    <div class="guide-nav">
+      ${g.step > 0 ? html`<button type="button" class="btn" id="g-back">Back</button>` : html`<a class="btn" href="#/">Cancel</a>`}
+      <button type="button" class="btn primary" id="g-next">${g.step === last ? "Create strategy" : step.optional && !g[step.key].trim() ? "Skip" : "Next"}</button>
+    </div>
+    <p class="center small" style="padding:18px 0 0"><a href="#/new/write">Rather write it all at once?</a></p>`);
 
-  const redraw = () => { const y = window.scrollY; viewNewStrategy(); window.scrollTo(0, y); };
+  const part = document.getElementById("g-part");
+  const next = document.getElementById("g-next");
+  if (part) {
+    part.oninput = () => {
+      g[step.key] = part.value;
+      g.review = null;
+      if (step.optional) next.textContent = part.value.trim() ? "Next" : "Skip";
+    };
+    document.querySelectorAll(".idea").forEach((c) => (c.onclick = () => {
+      const add = c.dataset.text;
+      if (part.value.includes(add)) return;
+      const cur = part.value.trim();
+      part.value = cur ? `${cur}${/[.!?]$/.test(cur) ? "" : "."} ${add}` : add;
+      part.oninput();
+      c.classList.add("used");
+    }));
+  }
+  const review = document.getElementById("g-text");
+  if (review) review.oninput = () => { g.review = review.value; };
   document.querySelectorAll(".option").forEach((b) => (b.onclick = () => {
-    for (const key of ["market", "pick", "protect", "freq", "weight"]) {
-      if (b.dataset[key]) {
-        g[key] = b.dataset[key];
-        if (key === "market") localStorage.setItem("mp.market", g.market);
-      }
-    }
-    redraw();
+    g.market = b.dataset.market;
+    localStorage.setItem("mp.market", g.market);
+    document.querySelectorAll(".option").forEach((o) => o.classList.toggle("on", o === b));
   }));
-  const n = document.getElementById("g-n");
-  if (n) n.oninput = () => { g.n = Math.max(1, Math.min(30, Math.round(Number(n.value) || 1))); };
-  const own = document.getElementById("g-own");
-  if (own) own.oninput = () => {
-    g.own = own.value;
-    document.getElementById("g-next").disabled = own.value.trim().length < 2;
-  };
   document.getElementById("g-back")?.addEventListener("click", () => { g.step -= 1; viewNewStrategy(); });
-  document.getElementById("g-next").onclick = async (e) => {
-    if (g.step < steps.length - 1) { g.step += 1; return viewNewStrategy(); }
-    const btn = e.currentTarget;
-    const prompt = document.getElementById("g-text").value.trim();
+  next.onclick = async () => {
+    if (g.step < last) {
+      if (step.key === "buy" && !g.buy.trim()) return toast("Say what it should buy, or tap one of the ideas.");
+      g.step += 1;
+      return viewNewStrategy();
+    }
+    const prompt = (g.review ?? guideText(g)).trim();
     if (prompt.length < 5) return toast("The description is empty.");
-    btn.disabled = true;
-    btn.innerHTML = '<span class="spinner"></span> Claude is designing it…';
+    next.disabled = true;
+    next.innerHTML = '<span class="spinner"></span> Claude is designing it…';
     try {
       const res = await callFunction("generate-strategy", { prompt, market: g.market });
       g.done = true;
       location.hash = `#/s/${res.strategy.id}`;
     } catch (err) {
       toast(err.message);
-      btn.disabled = false;
-      btn.textContent = "Create strategy";
+      next.disabled = false;
+      next.textContent = "Create strategy";
     }
   };
 }
@@ -921,7 +975,8 @@ async function viewAccount() {
     <h1>Account</h1>
     <div class="card">
       <p>Signed in as <b>${data.user?.email}</b></p>
-      <button class="btn block" id="signout">Sign out</button>
+      <a class="btn block" href="#/account/password">Change password</a>
+      <button class="btn block" style="margin-top:10px" id="signout">Sign out</button>
     </div>
     <div class="card small">
       <h3>Add to your home screen</h3>
